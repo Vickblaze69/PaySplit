@@ -1,4 +1,5 @@
 # PaySplit
+<<<<<<< HEAD
 
 PaySplit is a responsive salary-allocation preview app. This package is an assessment-safe simulation: it does not connect to a bank or move real money. The supplied product contract is in `requirements.md`; implementation boundaries are documented in `PRD_ALIGNMENT.md`.
 
@@ -47,3 +48,6 @@ For deployment requirements, see `DEPLOY_PRODUCTION.md`. The deployment guide in
 Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in your deployment environment (or local `.env`). Use the project URL and publishable key from Supabase Project Settings → API. Do not use or expose the service-role/secret key. In Supabase Authentication → Providers → Email, keep email confirmations enabled. Configure Custom SMTP in Authentication → SMTP Settings and use a verified sender in your SMTP provider. The Confirm signup email template must include `{{ .Token }}` so the user receives a six-digit code.
 
 Registration, six-digit signup-code verification, resend, password login, and password-recovery email requests are handled by Supabase Auth. The Flask SQLite database stores PaySplit profile and workspace data; it does not verify passwords independently. Existing accounts created only in the old local preview must be recreated through Supabase Auth.
+=======
+PaySplit makes managing your salary easier. It helps you divide your income between savings, bills, and people you care about, so you can stay organised and keep track of where your money goes.
+>>>>>>> 0811696c5e6d266a2d0d7875447af90fb9e1062c
