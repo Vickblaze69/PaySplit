@@ -555,7 +555,8 @@ def collection_account(db,u): return jsonify(salary_account_view(core.salary_acc
 def collection_account_create(db,u):
     core.require_verified(db,u['id'],'get a salary account')
     view=provision_salary_account(db,u)
-    return jsonify(view),(200 if view['status']=='Active' else 502 if view['status']=='Failed' else 202)
+    if view['status']=='Failed': return jsonify({**view,'error':view.get('message') or 'Paystack could not open the salary account.'}),502
+    return jsonify(view),(200 if view['status']=='Active' else 202)
 
 # ------------------------------------------------------------------ Paystack
 def verify_paystack_webhook(raw_body):

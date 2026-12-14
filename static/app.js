@@ -743,8 +743,13 @@ $('#startKyc').onclick=async()=>{
     }
     await loadChecklist();
   }catch(e){
-    $('#kycMessage').textContent=e.message;
-    try{setKycStep(await api('/api/kyc'));}catch(_){button.disabled=false;}
+    const reason=e.message;
+    try{
+      setKycStep(await api('/api/kyc'));
+    }catch(_){
+      button.disabled=false;
+    }
+    $('#kycMessage').textContent=reason;
   }
 };
 
