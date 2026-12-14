@@ -72,3 +72,15 @@ git add -A
 git status                           # check the new, changed and removed files
 git commit -m "Split confirmed salary by priority with a kobo ledger, Dojah KYC and Paystack accounts"
 ```
+
+## Bug fixes (plan Step 1)
+
+- Settings: changing your password no longer shows an error after it succeeds. The form was read after the request finished, when the browser had already cleared it.
+- Admin sign-in: a customer who tries the admin page is signed out again instead of being left signed in.
+- Admin pages: an expired admin session goes to `/admin/login`, and Sign out returns there too.
+- Simulated pay-ins (`/api/payins/webhook`, local testing only) now also need `PAYSplit_SIMULATION_TOKEN` (16+ characters) sent as the `X-Simulation-Token` header. Without it, anyone who knew a user's email could credit them.
+- Wallets: the plan's savings now show in the user's first Savings wallet instead of every wallet showing 0. A later step links rules to wallets by id.
+- Plans: one function (`core.automatic_plan`) picks the plan a salary is split with, and `/api/plans` marks it with `runs_automatically`, so the screen and the automatic split always agree. A later step replaces this with Active rules.
+- Admin: the directory shows the real salary account, total paid, last pay date and last salary amount; the overview shows total confirmed salary; user detail lists plans and beneficiaries (account numbers masked). Country stays "Not collected yet" until sign-up asks for it. "Simulated" labels removed.
+- Settings: the email help text no longer says "preview".
+- 8 new tests (62 in total).

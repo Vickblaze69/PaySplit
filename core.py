@@ -327,7 +327,7 @@ def _after_confirmed(db: sqlite3.Connection, user: sqlite3.Row, payin_id: int, t
     if payin["plan_id"] is not None:
         plan = db.execute("SELECT * FROM plans WHERE id=? AND user_id=?", (payin["plan_id"], user["id"])).fetchone()
     if plan is None:
-        plan = db.execute("SELECT * FROM plans WHERE user_id=? ORDER BY updated_at DESC, id DESC LIMIT 1", (user["id"],)).fetchone()
+        plan = automatic_plan(db, user["id"])
     if plan is None:
         return {"duplicate": False, "split": False, "reason": "no_plan"}
     if kyc_status(db, user["id"]) != "Approved":
@@ -337,6 +337,12 @@ def _after_confirmed(db: sqlite3.Connection, user: sqlite3.Row, payin_id: int, t
         return {"duplicate": False, "split": False, "reason": "kyc_not_approved"}
     result = run_split(db, user["id"], plan, payin_id, trigger="automatic")
     return {"duplicate": False, "split": True, **result}
+
+
+def automatic_plan(db: sqlite3.Connection, user_id: int) -> Optional[sqlite3.Row]:
+    """The plan a salary payment with no plan attached is split with: the one saved most recently.
+    The plan list marks the same plan, so the screen and the automatic split always agree."""
+    return db.execute("SELECT * FROM plans WHERE user_id=? ORDER BY updated_at DESC, id DESC LIMIT 1", (user_id,)).fetchone()
 
 
 def next_unsplit_payin(db: sqlite3.Connection, user_id: int) -> Optional[sqlite3.Row]:

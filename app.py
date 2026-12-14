@@ -402,7 +402,9 @@ def complete_setup_item(db,u,item_key):
 # ------------------------------------------------------------------ plans and runs
 @app.get('/api/plans')
 @api_route()
-def plans(db,u): return jsonify([core.plan_view(r) for r in db.execute('SELECT * FROM plans WHERE user_id=? ORDER BY updated_at DESC, id DESC',(u['id'],)).fetchall()])
+def plans(db,u):
+    auto=core.automatic_plan(db,u['id'])
+    return jsonify([{**core.plan_view(r),'runs_automatically':bool(auto and auto['id']==r['id'])} for r in db.execute('SELECT * FROM plans WHERE user_id=? ORDER BY updated_at DESC, id DESC',(u['id'],)).fetchall()])
 
 @app.post('/api/plans')
 @api_route()
@@ -756,6 +758,9 @@ def paystack_callback():
 def payin_webhook():
     """Local-only stand-in for a bank transfer into the salary account. Off unless explicitly enabled."""
     if os.environ.get('PAYSplit_ALLOW_SIMULATION_WEBHOOK','0')!='1': return err('Simulation pay-in intake is disabled. Enable it only in a private local test environment.',503)
+    token=os.environ.get('PAYSplit_SIMULATION_TOKEN','').strip()
+    if len(token)<16: return err('Set PAYSplit_SIMULATION_TOKEN (16 or more characters) before using simulated pay-ins.',503)
+    if not hmac.compare_digest(request.headers.get('X-Simulation-Token','').encode(),token.encode()): return err('Missing or wrong X-Simulation-Token header.',401)
     p=request.get_json(silent=True) or {}; email=str(p.get('email','')).strip().lower()
     db=get_db()
     try:
@@ -774,6 +779,10 @@ def payin_webhook():
 # ------------------------------------------------------------------ wallets, notifications, receipts, statements
 def wallet_view(db,uid,r):
     bal=ledger.balance(db,ledger.pot_account(uid,r['name']))
+    # A plan's savings go to the user's savings account, not to a named pot. Until rules point at a wallet
+    # by id (plan Step 4), the user's first Savings-category wallet shows that money, so it is never 0.
+    first=db.execute("SELECT id FROM wallets WHERE user_id=? AND category='Savings' ORDER BY created_at,id LIMIT 1",(uid,)).fetchone()
+    if first and first['id']==r['id']: bal+=ledger.balance(db,ledger.savings_account(uid))
     return {'id':r['id'],'name':r['name'],'category':r['category'],'target':naira(r['target_kobo']) if r['target_kobo'] else None,'target_kobo':r['target_kobo'],'balance':naira(bal),'balance_kobo':bal,'account_number':None,'created_at':r['created_at']}
 
 @app.get('/api/wallets')
@@ -844,6 +853,8 @@ def admin_overview(db,u):
     count=lambda sql: db.execute(sql).fetchone()[0]
     return jsonify({'users':count('SELECT COUNT(*) FROM users'),'plans':count('SELECT COUNT(*) FROM plans'),'transactions':count('SELECT COUNT(*) FROM transactions'),
         'pending_kyc':count("SELECT COUNT(*) FROM kyc_profiles WHERE status IN ('In progress','Pending review','Action required','Re-verification required')"),
+        'verified':count("SELECT COUNT(*) FROM kyc_profiles WHERE status='Approved'"),
+        'total_salary_paid':naira(count("SELECT COALESCE(SUM(amount_kobo),0) FROM payins WHERE status='Confirmed'")),
         'ledger_balanced':ledger.trial_balance(db)==0})
 
 @app.get('/api/admin/users')
@@ -853,11 +864,21 @@ def admin_users(db,u):
     rows=db.execute('''SELECT u.id,u.name,u.email,u.role,u.email_verified,u.created_at,
         COALESCE(k.status,'Not started') AS kyc_status,
         (SELECT COUNT(*) FROM wallets w WHERE w.user_id=u.id) AS wallet_count,
-        (SELECT COUNT(*) FROM transactions t WHERE t.user_id=u.id) AS transaction_count
-        FROM users u LEFT JOIN kyc_profiles k ON k.user_id=u.id
+        (SELECT COUNT(*) FROM transactions t WHERE t.user_id=u.id) AS transaction_count,
+        COALESCE(c.status,'Not opened') AS salary_account_status,c.bank_name AS salary_bank,c.account_number AS salary_account_number,
+        (SELECT COALESCE(SUM(p.amount_kobo),0) FROM payins p WHERE p.user_id=u.id AND p.status='Confirmed') AS total_paid_kobo,
+        (SELECT MAX(p.confirmed_at) FROM payins p WHERE p.user_id=u.id AND p.status='Confirmed') AS last_paid_at,
+        (SELECT p.amount_kobo FROM payins p WHERE p.user_id=u.id AND p.status='Confirmed' ORDER BY p.confirmed_at DESC,p.id DESC LIMIT 1) AS last_salary_kobo
+        FROM users u LEFT JOIN kyc_profiles k ON k.user_id=u.id LEFT JOIN collection_accounts c ON c.user_id=u.id
         WHERE (?='' OR lower(u.name) LIKE lower(?) OR lower(u.email) LIKE lower(?))
         ORDER BY u.created_at DESC LIMIT 200''',(q,f'%{q}%',f'%{q}%')).fetchall()
-    return jsonify([dict(r) for r in rows])
+    out=[]
+    for r in rows:
+        d=dict(r); number=d.pop('salary_account_number') or ''
+        d['salary_account_last4']=number[-4:] if number else None
+        d['total_paid']=naira(d['total_paid_kobo']); d['last_salary']=naira(d['last_salary_kobo']) if d['last_salary_kobo'] is not None else None
+        out.append(d)
+    return jsonify(out)
 
 @app.get('/api/admin/users/<int:user_id>')
 @api_route(admin=True)
@@ -867,10 +888,17 @@ def admin_user_detail(db,actor,user_id):
     kyc_row=db.execute('SELECT status,provider,id_type,id_last4,updated_at FROM kyc_profiles WHERE user_id=?',(user_id,)).fetchone()
     accounts=[wallet_view(db,user_id,r) for r in db.execute('SELECT * FROM wallets WHERE user_id=? ORDER BY created_at DESC',(user_id,)).fetchall()]
     txs=[core.transaction_view(r) for r in db.execute('SELECT * FROM transactions WHERE user_id=? ORDER BY executed_at DESC LIMIT 20',(user_id,)).fetchall()]
-    plans=db.execute('SELECT beneficiaries_json FROM plans WHERE user_id=?',(user_id,)).fetchall()
-    beneficiary_count=sum(len(json.loads(r['beneficiaries_json'])) for r in plans)
+    plans=db.execute('SELECT * FROM plans WHERE user_id=? ORDER BY updated_at DESC, id DESC',(user_id,)).fetchall()
+    auto=core.automatic_plan(db,user_id)
+    plan_views=[{'id':r['id'],'name':r['name'],'salary':naira(r['salary_kobo']),'items':core.plan_view(r)['items'],'runs_automatically':bool(auto and auto['id']==r['id'])} for r in plans]
+    beneficiaries=[]
+    for r in plans:
+        for b in json.loads(r['beneficiaries_json']):
+            acct=str(b.get('account_number') or '')
+            beneficiaries.append({'plan':r['name'],'name':b.get('name'),'bank':b.get('bank') or b.get('bank_name'),'account_last4':acct[-4:] if acct else None,'amount':naira(int(b.get('amount_kobo') or 0))})
+    beneficiary_count=len(beneficiaries)
     return jsonify({'user':dict(target),'kyc':dict(kyc_row) if kyc_row else {'status':'Not started'},'salary_account':salary_account_view(core.salary_account_row(db,user_id)),
-        'balances':core.balances_view(db,user_id),'wallets':accounts,'transactions':txs,'beneficiary_count':beneficiary_count,'plan_count':len(plans)})
+        'balances':core.balances_view(db,user_id),'wallets':accounts,'transactions':txs,'beneficiary_count':beneficiary_count,'plan_count':len(plans),'plans':plan_views,'beneficiaries':beneficiaries})
 
 init_db()
 if __name__=='__main__': app.run(host='0.0.0.0',port=int(os.environ.get('PORT','3000')),debug=False)

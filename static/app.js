@@ -173,7 +173,7 @@ async function load(){
       api('/api/transactions')
     ]);
 
-    if(plans.length)currentPlan=plans[0];
+    if(plans.length)currentPlan=plans.find(p=>p.runs_automatically)||plans[0];
     else currentPlan=await api('/api/plans',{
       method:'POST',
       body:JSON.stringify({

@@ -13,6 +13,8 @@ os.environ['PAYSplit_DB'] = os.path.join(tempfile.mkdtemp(), 'paysplit_test.db')
 os.environ['PAYSplit_REQUIRE_AUTH'] = '0'  # Demo fallback is permitted only by explicit test opt-in.
 os.environ['PAYSplit_SEED_DEMO'] = '1'
 os.environ.pop('PAYSplit_ALLOW_SIMULATION_WEBHOOK', None)
+os.environ.pop('PAYSplit_SIMULATION_TOKEN', None)
+SIM_TOKEN = 'local-test-token-0123456789'
 
 import app as app_module
 import ledger
@@ -160,8 +162,9 @@ class Base(unittest.TestCase):
         return body(r)
 
     def simulate_salary(self, email, amount, event):
-        with patch.dict(os.environ, {'PAYSplit_ALLOW_SIMULATION_WEBHOOK': '1'}):
-            return self.client.post('/api/payins/webhook', json={'event_id': event, 'email': email, 'amount': amount})
+        with patch.dict(os.environ, {'PAYSplit_ALLOW_SIMULATION_WEBHOOK': '1', 'PAYSplit_SIMULATION_TOKEN': SIM_TOKEN}):
+            return self.client.post('/api/payins/webhook', json={'event_id': event, 'email': email, 'amount': amount},
+                                    headers={'X-Simulation-Token': SIM_TOKEN})
 
     def signed(self, payload):
         raw = json.dumps(payload).encode()
@@ -389,6 +392,64 @@ class SplitFlowTests(Base):
         r = self.client.post('/api/payins/webhook', json={'event_id': 'x', 'email': user['email'], 'amount': 1000})
         self.assertEqual(r.status_code, 503)
 
+    def test_simulation_intake_needs_the_shared_token(self):
+        user, plan = self.ready_user()
+        send = lambda **headers: self.client.post('/api/payins/webhook', headers=headers,
+                                                  json={'event_id': 'tok-1', 'email': user['email'], 'amount': 1000})
+        with patch.dict(os.environ, {'PAYSplit_ALLOW_SIMULATION_WEBHOOK': '1'}):
+            self.assertEqual(send().status_code, 503)                      # switched on, but no token set
+        with patch.dict(os.environ, {'PAYSplit_ALLOW_SIMULATION_WEBHOOK': '1', 'PAYSplit_SIMULATION_TOKEN': 'short'}):
+            self.assertEqual(send(**{'X-Simulation-Token': 'short'}).status_code, 503)   # token too short to be safe
+        with patch.dict(os.environ, {'PAYSplit_ALLOW_SIMULATION_WEBHOOK': '1', 'PAYSplit_SIMULATION_TOKEN': SIM_TOKEN}):
+            self.assertEqual(send().status_code, 401)
+            self.assertEqual(send(**{'X-Simulation-Token': 'wrong-token-0123456789'}).status_code, 401)
+            self.assertEqual(send(**{'X-Simulation-Token': SIM_TOKEN}).status_code, 201)
+        self.assertEqual(len(body(self.client.get('/api/transactions'))), 1)
+
+    def test_first_savings_wallet_shows_the_plan_savings(self):
+        user, plan = self.ready_user()
+        first = body(self.client.post('/api/wallets', json={'name': 'Rainy day', 'category': 'Savings'}))
+        second = body(self.client.post('/api/wallets', json={'name': 'House fund', 'category': 'Savings'}))
+        pot = body(self.client.post('/api/wallets', json={'name': 'Everyday account', 'category': 'Bills'}))
+        self.assertEqual(self.simulate_salary(user['email'], 600000, 'evt-wallet-1').status_code, 201)
+        wallets = {w['id']: w['balance'] for w in body(self.client.get('/api/wallets'))}
+        self.assertEqual(wallets[first['id']], 200000)   # the plan's savings
+        self.assertEqual(wallets[second['id']], 0)       # counted once, not twice
+        self.assertEqual(wallets[pot['id']], 90000)      # 15% destination pot, matched by name
+
+    def test_plan_list_marks_the_plan_that_runs_automatically(self):
+        user, older = self.ready_user()
+        newer = body(self.client.post('/api/plans', json={**self.payload(), 'name': 'Second flow'}))
+        flags = {p['id']: p['runs_automatically'] for p in body(self.client.get('/api/plans'))}
+        self.assertEqual(flags, {older['id']: False, newer['id']: True})
+        self.client.put(f"/api/plans/{older['id']}", json=self.payload())   # editing makes it the latest
+        flags = {p['id']: p['runs_automatically'] for p in body(self.client.get('/api/plans'))}
+        self.assertEqual(flags, {older['id']: True, newer['id']: False})
+        self.simulate_salary(user['email'], 600000, 'evt-auto-plan')
+        self.assertEqual(body(self.client.get('/api/transactions'))[0]['plan_name'], 'Test flow')
+
+    def test_admin_views_show_real_salary_values(self):
+        admin = self.sign_up(name='Admin')
+        with get_db() as db:
+            db.execute("UPDATE users SET role='admin' WHERE id=?", (admin['id'],))
+        target_client = app.test_client()
+        target = self.sign_up(target_client, name='Paid User')
+        self.verify_identity(target_client)
+        target_client.post('/api/plans', json={**self.payload(), 'beneficiaries': [
+            {'name': 'Mum', 'amount': 100000, 'bank_name': 'Test Bank', 'account_number': '0123456789'}]})
+        self.assertEqual(self.simulate_salary(target['email'], 600000, 'evt-admin-1').status_code, 201)
+        row = body(self.client.get('/api/admin/users?q=' + target['email']))[0]
+        self.assertEqual((row['total_paid'], row['last_salary'], row['salary_account_status']), (600000, 600000, 'Active'))
+        self.assertTrue(row['last_paid_at'])
+        self.assertNotIn('salary_account_number', row)
+        stats = body(self.client.get('/api/admin/overview'))
+        self.assertGreaterEqual(stats['total_salary_paid'], 600000)
+        self.assertGreaterEqual(stats['verified'], 1)
+        detail = body(self.client.get(f"/api/admin/users/{target['id']}"))
+        self.assertEqual(detail['beneficiaries'][0]['account_last4'], '6789')
+        self.assertNotIn('0123456789', json.dumps(detail['beneficiaries']))
+        self.assertTrue(detail['plans'][0]['runs_automatically'])
+
     def test_salary_before_kyc_waits_then_run_now_splits_it_once(self):
         user = self.sign_up()
         pid = body(self.client.post('/api/plans', json=self.payload()))['id']
@@ -590,3 +651,29 @@ class MigrationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ScreenTextTests(unittest.TestCase):
+    """Checks on the browser files for the Step 1 fixes that have no server side."""
+    root = Path(__file__).resolve().parent
+
+    def read(self, name):
+        return (self.root / name).read_text(encoding='utf-8')
+
+    def test_password_form_does_not_use_the_event_after_waiting(self):
+        js = self.read('static/settings.js')
+        self.assertNotIn('e.currentTarget.reset()', js)
+        self.assertIn('const form=e.currentTarget', js)
+
+    def test_admin_sign_in_signs_out_a_non_admin(self):
+        html = self.read('templates/admin_login.html')
+        self.assertIn("fetch('/api/auth/logout'", html)
+
+    def test_admin_pages_send_signed_out_admins_to_the_admin_sign_in(self):
+        js = self.read('static/admin.js')
+        self.assertIn("location.href='/admin/login'", js)
+        self.assertNotIn('SIMULATED', js.upper().replace('SIMULATION', ''))
+        self.assertNotIn('Not available', js)
+
+    def test_settings_email_text_is_current(self):
+        self.assertNotIn('preview', self.read('templates/settings.html'))

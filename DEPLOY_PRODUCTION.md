@@ -6,7 +6,7 @@ This package is container-ready and runs behind Gunicorn. It includes `/health`,
 
 ## Required environment
 
-Copy `.env.example` into the hosting provider's secret/environment settings. Set a long random `PAYSplit_SECRET_KEY`, `PAYSplit_REQUIRE_AUTH=1`, and `PAYSplit_COOKIE_SECURE=1` behind HTTPS. Keep `PAYSplit_ALLOW_SIMULATION_WEBHOOK=0`; the bundled unsigned simulation endpoint must not be exposed publicly. Set `DOJAH_APP_ID`, `DOJAH_SECRET_KEY`, `PAYSTACK_SECRET_KEY` (and `PAYSTACK_WEBHOOK_SECRET` if used) as secrets, and point the Paystack webhook at `/api/paystack/webhook`. Never commit `.env` or provider credentials.
+Copy `.env.example` into the hosting provider's secret/environment settings. Set a long random `PAYSplit_SECRET_KEY`, `PAYSplit_REQUIRE_AUTH=1`, and `PAYSplit_COOKIE_SECURE=1` behind HTTPS. Keep `PAYSplit_ALLOW_SIMULATION_WEBHOOK=0` and leave `PAYSplit_SIMULATION_TOKEN` empty; the bundled unsigned simulation endpoint must not be exposed publicly. Set `DOJAH_APP_ID`, `DOJAH_SECRET_KEY`, `PAYSTACK_SECRET_KEY` (and `PAYSTACK_WEBHOOK_SECRET` if used) as secrets, and point the Paystack webhook at `/api/paystack/webhook`. Never commit `.env` or provider credentials.
 
 ## Container
 
