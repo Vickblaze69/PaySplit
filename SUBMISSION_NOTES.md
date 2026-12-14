@@ -8,20 +8,21 @@
 
 **Frontend:** The interface uses semantic HTML, modern CSS, and vanilla JavaScript. This avoids unnecessary build tooling while still providing a responsive dashboard, modal plan editor, visual allocation chart, preview flow, and history navigation.
 
-**Persistence:** SQLite stores allocation plans and completed simulated transactions. It is appropriate for the assessment-sized product and keeps local setup simple. A production bank-connected version should move these tables to the managed database and add authenticated users.
+**Persistence:** SQLite stores users, plans, pay-ins, split runs and an append-only double-entry ledger, with all money in whole kobo. It keeps local setup simple; production should move to a managed database.
 
 **Sandbox / platform:** The project uses the Manus managed Webdev project for the live Preview process, route manifest, checkpointed source, and deployment contract. The local project process runs Gunicorn on port 3000, which matches the container and health-check setup.
 
-**Testing:** Python `unittest` covers allocation math at the API boundary, rejection of over-budget plans, read-only preview behavior, and persistence after execution. The original command-line prototype tests remain green in the submitted ZIP.
+**Testing:** Python `unittest` covers the split engine, the ledger, KYC gating, Paystack webhooks and the Dojah and Paystack clients, using fakes so no keys or network are needed.
 
 ## Product boundary
 
-“Run this pay cycle” is a safe simulation for the practical project. It records the exact breakdown and completion state but does not move real money. Real transfers require a bank/payment provider, user authentication, encrypted credentials, and a scheduler with retries. The plan model already stores pay-cycle frequency so that integration can be added without redesigning the user flow.
+Payments run in Paystack Test Mode and identity checks in the Dojah sandbox. A split runs only on a salary payment that Paystack has confirmed, and only for a verified user. Beneficiary amounts are recorded as awaiting payout; bank transfers to beneficiaries are not built yet.
 
 ## Reviewer walkthrough
 
-1. Open Overview and review the seeded salary plan.
-2. Select **Edit plan**, change salary, savings, destination percentage, or beneficiaries, and save.
-3. Select **Preview next cycle** to inspect every movement and the remaining balance.
-4. Confirm **Confirm & run** and then open **History** to see the completed transaction.
-5. Try saving allocations above the salary to see the server-side validation error.
+1. Sign up and confirm the six-digit email code.
+2. Open the KYC step and check the sandbox NIN 70123456789 (or BVN 22222222222), then take a selfie.
+3. Once approved, the dashboard shows your Paystack test salary account.
+4. Edit the plan: savings, a percentage destination and beneficiaries, each with a priority.
+5. Fund the salary account with a Paystack test payment (or have an admin start one at `/admin/payins`).
+6. The split runs on its own once the payment is confirmed. Open History to see what each rule got or why it was skipped, and download the CSV statement.

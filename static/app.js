@@ -4,7 +4,7 @@ const $$=s=>[...document.querySelectorAll(s)];
 let currentPlan=null;
 let transactions=[];
 let currentUser=null;
-let previewCycleKey=null;
+let previewPayinId=null;
 let previewPlanVersion=null;
 let authMode='login';
 
@@ -59,7 +59,7 @@ function renderProfile(){
   if(!currentUser)return;
 
   const name=esc(currentUser.name||'PaySplit user');
-  const email=esc(currentUser.email||'Demo workspace');
+  const email=esc(currentUser.email||'');
 
   $('#profileName').textContent=name;
   $('#profileEmail').textContent=email;
@@ -71,6 +71,14 @@ function renderProfile(){
   if(adminLink){
     adminLink.classList.toggle('hidden',currentUser.role!=='admin');
   }
+}
+
+function itemLine(i,salary){
+  const skipped=i.outcome==='skipped';
+  const pr=i.priority?`Priority ${Number(i.priority)} · `:'';
+  const share=i.method==='percentage'?`${Number(i.value)/100}% of salary`:(salary?`${Math.round(Number(i.requested??i.amount)/salary*100)}% of salary`:'Fixed amount');
+  const detail=skipped?`${esc(i.skip_label||'Skipped')} · needed ${fmt(i.requested)}, ${fmt(i.available)} left`:`${pr}${share}`;
+  return `<div class="rule${skipped?' rule-skipped':''}"><i class="rule-mark" style="background:${esc(i.color||'var(--mint)')}"></i><div><label>${esc(i.label)}</label><small>${detail}</small></div><strong>${skipped?'Skipped':fmt(i.amount)}</strong></div>`;
 }
 
 function renderPlan(){
@@ -90,13 +98,13 @@ function renderPlan(){
 
   $('#legend').innerHTML=currentPlan.items.map(i=>`<div class="legend-row"><i style="background:${esc(i.color)}"></i><span>${esc(i.label)}</span><strong>${fmt(i.amount)}</strong></div>`).join('');
 
-  $('#rulesList').innerHTML=currentPlan.items.map(i=>`<div class="rule"><i class="rule-mark" style="background:${esc(i.color)}"></i><div><label>${esc(i.label)}</label><small>${Math.round(i.amount/currentPlan.salary*100)}% of salary</small></div><strong>${fmt(i.amount)}</strong></div>`).join('');
+  $('#rulesList').innerHTML=currentPlan.items.map(i=>itemLine(i,currentPlan.salary)).join('');
 }
 
 function renderActivity(){
   const list=$('#activityList');
   if(!transactions.length){
-    list.innerHTML='<div class="empty-state"><strong>No simulations yet.</strong><span>Review your plan, then run the first simulation.</span></div>';
+    list.innerHTML='<div class="empty-state"><strong>No split runs yet.</strong><span>Your first split runs once a salary payment is confirmed and your identity is verified.</span></div>';
     return;
   }
   list.innerHTML=transactions.slice(0,3).map(t=>`<div class="activity-item"><div class="activity-icon">↗</div><div><strong>${esc(t.plan_name)}</strong><small>${dateFmt(t.executed_at)} · ${esc(t.status)}</small></div><strong>${fmt(t.total_allocated)}</strong></div>`).join('');
@@ -107,14 +115,14 @@ function renderHistory(){
   const rows=transactions.filter(t=>filter==='all'||t.status===filter);
   $('#historySummary').textContent=`${rows.length} execution${rows.length===1?'':'s'}`;
 
-  $('#fullHistoryList').innerHTML=rows.length?rows.map(t=>`<div class="history-row"><div><strong>${esc(t.plan_name)}</strong><small>${dateFmt(t.executed_at)}</small></div><div><small>Allocated</small><strong>${fmt(t.total_allocated)}</strong></div><div><small>Remaining</small><strong>${fmt(t.remaining_balance)}</strong></div><div class="completed">● ${esc(t.status)}</div><button class="icon-btn transaction-view" data-id="${Number(t.id)}" title="View breakdown for ${esc(t.plan_name)}" aria-label="View breakdown for ${esc(t.plan_name)}">↗</button></div>`).join(''):'<div class="empty-state"><strong>No matching transactions.</strong><span>Run a simulation to see activity here.</span></div>';
+  $('#fullHistoryList').innerHTML=rows.length?rows.map(t=>`<div class="history-row"><div><strong>${esc(t.plan_name)}</strong><small>${dateFmt(t.executed_at)}</small></div><div><small>Allocated</small><strong>${fmt(t.total_allocated)}</strong></div><div><small>Remaining</small><strong>${fmt(t.remaining_balance)}</strong></div><div class="completed">● ${esc(t.status)}</div><button class="icon-btn transaction-view" data-id="${Number(t.id)}" title="View breakdown for ${esc(t.plan_name)}" aria-label="View breakdown for ${esc(t.plan_name)}">↗</button></div>`).join(''):'<div class="empty-state"><strong>No matching transactions.</strong><span>Split runs appear here once a salary payment has been split.</span></div>';
 
   $$('.transaction-view').forEach(button=>button.onclick=()=>showTransaction(transactions.find(t=>t.id===Number(button.dataset.id))));
 }
 
 function showTransaction(t){
   if(!t)return;
-  $('#previewContent').innerHTML=`<div class="preview-summary"><div><span>Plan</span><strong>${esc(t.plan_name)}</strong></div><div><span>Executed</span><strong>${dateFmt(t.executed_at)}</strong></div><div><span>Total moved</span><strong>${fmt(t.total_allocated)}</strong></div><div><span>Remaining</span><strong>${fmt(t.remaining_balance)}</strong></div></div><div class="preview-items">${t.breakdown.map(i=>`<div class="rule"><i class="rule-mark" style="background:${esc(i.color||'var(--mint)')}"></i><div><label>${esc(i.label)}</label></div><strong>${fmt(i.amount)}</strong></div>`).join('')}</div>`;
+  $('#previewContent').innerHTML=`<div class="preview-summary"><div><span>Plan</span><strong>${esc(t.plan_name)}</strong></div><div><span>Executed</span><strong>${dateFmt(t.executed_at)}</strong></div><div><span>Status</span><strong>${esc(t.status)}</strong></div><div><span>Total moved</span><strong>${fmt(t.total_allocated)}</strong></div><div><span>Left in salary account</span><strong>${fmt(t.remaining_balance)}</strong></div></div><div class="preview-items">${t.breakdown.map(i=>itemLine(i,t.salary)).join('')}</div>${t.reference?`<p class="form-hint">Reference ${esc(t.reference)}</p>`:''}`;
   $('#confirmExecute').classList.add('hidden');
   $('#cancelPreview').textContent='Close';
   $('#previewDialog').showModal();
@@ -123,9 +131,10 @@ function showTransaction(t){
 function addBeneficiary(person={name:'',amount:''}){
   const row=document.createElement('div');
   row.className='beneficiary-row';
-  row.innerHTML='<input class="person-name" placeholder="Person or purpose" aria-label="Beneficiary name"><input class="person-bank" placeholder="Bank name" aria-label="Beneficiary bank" required><input class="person-account" type="text" inputmode="numeric" maxlength="10" pattern="[0-9]{10}" placeholder="10-digit account no." aria-label="Beneficiary account number" required><input class="person-amount" type="number" min="0" step="0.01" placeholder="Amount" aria-label="Beneficiary amount"><button type="button" class="remove-person" aria-label="Remove beneficiary">×</button>';
+  row.innerHTML='<input class="person-name" placeholder="Person or purpose" aria-label="Beneficiary name"><input class="person-priority" type="number" min="1" max="10" step="1" placeholder="Priority" aria-label="Beneficiary priority (1 runs first)"><input class="person-bank" placeholder="Bank name" aria-label="Beneficiary bank" required><input class="person-account" type="text" inputmode="numeric" maxlength="10" pattern="[0-9]{10}" placeholder="10-digit account no." aria-label="Beneficiary account number" required><input class="person-amount" type="number" min="0" step="0.01" placeholder="Amount" aria-label="Beneficiary amount"><button type="button" class="remove-person" aria-label="Remove beneficiary">×</button>';
   row.querySelector('.person-name').value=person.name||'';
-  row.querySelector('.person-bank').value=person.bank_name||'PaySplit Demo Bank';
+  row.querySelector('.person-bank').value=person.bank_name||'';
+  row.querySelector('.person-priority').value=person.priority||'';
   row.querySelector('.person-account').value=person.account_number||'';
   row.querySelector('.person-amount').value=person.amount||'';
   row.querySelector('.remove-person').onclick=()=>row.remove();
@@ -140,6 +149,8 @@ function openEditor(plan=currentPlan){
   $('#destinationName').value=plan?.destination_name||'Everyday account';
   $('#destinationPercentage').value=plan?.destination_percentage||'';
   $('#savings').value=plan?.savings||'';
+  $('#savingsPriority').value=plan?.savings_priority||'';
+  $('#destinationPriority').value=plan?.destination_priority||'';
   $('#beneficiaryFields').innerHTML='';
   (plan?.beneficiaries||[]).forEach(addBeneficiary);
   $('#formError').textContent='';
@@ -172,8 +183,8 @@ async function load(){
         destination_percentage:15,
         savings:200000,
         beneficiaries:[
-          {name:'Mum',amount:100000,bank_name:'PaySplit Demo Bank',account_number:'0000000001'},
-          {name:'Brother',amount:50000,bank_name:'PaySplit Demo Bank',account_number:'0000000002'}
+          {name:'Mum',amount:100000,bank_name:'Test Bank',account_number:'0000000001'},
+          {name:'Brother',amount:50000,bank_name:'Test Bank',account_number:'0000000002'}
         ],
         frequency:'Monthly'
       })
@@ -196,7 +207,7 @@ async function load(){
 function setAuthMode(mode){
   authMode=mode;
   const register=mode==='register';
-  $('#authTitle').textContent=register?'Create your demo workspace.':'Give your money a route.';
+  $('#authTitle').textContent=register?'Create your PaySplit account.':'Give your money a route.';
   $('#authSubtitle').textContent=register?'Set up an account to explore PaySplit.':'Sign in to explore your salary routing workspace.';
   $('#authNameLabel').classList.toggle('hidden',!register);
   $('#authPassword').autocomplete=register?'new-password':'current-password';
@@ -224,7 +235,7 @@ $('#authForm').onsubmit=async e=>{
     currentUser=data.user;
     setAuthMode('login');
     await load();
-    toast(register?'Demo account created.':'Welcome back.');
+    toast(register?'Account created.':'Welcome back.');
   }catch(err){
     $('#authError').textContent=err.message;
   }finally{
@@ -264,7 +275,8 @@ $('#planForm').onsubmit=async e=>{
     name:r.querySelector('.person-name').value,
     bank_name:r.querySelector('.person-bank').value,
     account_number:r.querySelector('.person-account').value,
-    amount:r.querySelector('.person-amount').value
+    amount:r.querySelector('.person-amount').value,
+    priority:r.querySelector('.person-priority').value||undefined
   }));
 
   const payload={
@@ -274,6 +286,8 @@ $('#planForm').onsubmit=async e=>{
     destination_name:$('#destinationName').value,
     destination_percentage:$('#destinationPercentage').value,
     savings:$('#savings').value,
+    savings_priority:$('#savingsPriority').value||undefined,
+    destination_priority:$('#destinationPriority').value||undefined,
     beneficiaries
   };
 
@@ -294,14 +308,20 @@ $('#planForm').onsubmit=async e=>{
 $('#previewBtn').onclick=async()=>{
   try{
     const data=await api(`/api/plans/${currentPlan.id}/preview`);
-    previewCycleKey=data.cycle_key;
+    previewPayinId=data.payin?data.payin.id:null;
     previewPlanVersion=data.plan.plan_version;
     const p=data.plan;
-
-    $('#previewContent').innerHTML=`<div class="preview-note">Preview only — salary transfers are not live.</div><div class="preview-summary"><div><span>Plan</span><strong>${esc(p.name)}</strong></div><div><span>Salary</span><strong>${fmt(p.salary)}</strong></div><div><span>Allocated</span><strong>${fmt(p.total_allocated)}</strong></div><div><span>Remaining</span><strong>${fmt(p.remaining_balance)}</strong></div></div><div class="preview-items">${p.items.map(i=>`<div class="rule"><i class="rule-mark" style="background:${esc(i.color)}"></i><div><label>${esc(i.label)}</label><small>${Math.round(i.amount/p.salary*100)}% of salary</small></div><strong>${fmt(i.amount)}</strong></div>`).join('')}</div>`;
-
-    $('#confirmExecute').classList.remove('hidden');
-    $('#cancelPreview').textContent='Not yet';
+    const sp=data.split;
+    const head=sp
+      ?`<div class="preview-summary"><div><span>Salary received</span><strong>${fmt(sp.salary)}</strong></div><div><span>Available to split</span><strong>${fmt(sp.available)}</strong></div><div><span>Will be moved</span><strong>${fmt(sp.total_allocated)}</strong></div><div><span>Left in salary account</span><strong>${fmt(sp.remaining_balance)}</strong></div></div>`
+      :`<div class="preview-summary"><div><span>Plan</span><strong>${esc(p.name)}</strong></div><div><span>Expected salary</span><strong>${fmt(p.salary)}</strong></div><div><span>Allocated</span><strong>${fmt(p.total_allocated)}</strong></div><div><span>Left over</span><strong>${fmt(p.remaining_balance)}</strong></div></div>`;
+    const items=(sp?sp.items:p.items).map(i=>itemLine(i,sp?sp.salary:p.salary)).join('');
+    const note=data.can_run
+      ?`<div class="preview-note">This splits the salary payment ${esc(data.payin.reference)} (${fmt(data.payin.amount)}). Rules run by priority; a rule that can't be paid in full is skipped.</div>`
+      :`<div class="preview-note">${esc(data.blocked_reason||'This plan cannot run yet.')} Below is how your expected salary would be split.</div>`;
+    $('#previewContent').innerHTML=note+head+`<div class="preview-items">${items}</div>`;
+    $('#confirmExecute').classList.toggle('hidden',!data.can_run);
+    $('#cancelPreview').textContent=data.can_run?'Not yet':'Close';
     $('#previewDialog').showModal();
   }catch(err){
     toast(err.message,true);
@@ -310,16 +330,18 @@ $('#previewBtn').onclick=async()=>{
 
 async function execute(){
   try{
-    await api(`/api/plans/${currentPlan.id}/execute`,{
+    const run=await api(`/api/plans/${currentPlan.id}/execute`,{
       method:'POST',
-      body:JSON.stringify({cycle_key:previewCycleKey,plan_version:previewPlanVersion})
+      body:JSON.stringify({payin_id:previewPayinId,plan_version:previewPlanVersion})
     });
     transactions=await api('/api/transactions');
     $('#previewDialog').close();
     renderActivity();
+    renderHistory();
     $('#historyCount').textContent=transactions.length;
-    toast('Simulation completed and recorded.');
+    toast(`Split recorded · ${run.status||'Done'}.`);
     loadChecklist();
+    loadWalletSummary();
   }catch(err){
     toast(err.message,true);
   }
@@ -458,7 +480,7 @@ async function checklistAction(key){
     return;
   }
   if(key==='kyc'||key==='collection_account'||key==='email'){
-    toast('This provider step is available as a preview and is not connected yet.',true);
+    toast('This step is not available yet.',true);
   }
 }
 
@@ -494,7 +516,7 @@ async function loadWallets(){
       const target=Number(w.target||0);
       const balance=Number(w.balance||0);
       const pct=target>0?Math.min(100,balance/target*100):0;
-      return `<article class="wallet-card"><div class="wallet-card-top"><span class="wallet-icon">▣</span><span class="wallet-category">${esc(w.category)}</span></div><h4>${esc(w.name)}</h4><strong>${fmt(balance)}</strong><small>${target>0?`${fmt(balance)} of ${fmt(target)} target`:'No target set'}</small><small class="account-meta">Demo account no. · ${esc(w.account_number||'—')}</small>${target>0?`<div class="wallet-progress"><i style="width:${pct}%"></i></div>`:''}</article>`;
+      return `<article class="wallet-card"><div class="wallet-card-top"><span class="wallet-icon">▣</span><span class="wallet-category">${esc(w.category)}</span></div><h4>${esc(w.name)}</h4><strong>${fmt(balance)}</strong><small>${target>0?`${fmt(balance)} of ${fmt(target)} target`:'No target set'}</small><small class="account-meta">Held in your PaySplit ledger</small>${target>0?`<div class="wallet-progress"><i style="width:${pct}%"></i></div>`:''}</article>`;
     }).join(''):'<div class="empty-state"><strong>No wallets yet.</strong><span>Create a wallet to organise your savings and destinations.</span></div>';
   }catch(e){
     list.innerHTML=`<div class="empty-state">${esc(e.message)}</div>`;
@@ -506,26 +528,28 @@ function renderSplitRules(){
   $('#rulesPlanName').textContent=currentPlan.name;
   $('#rulesFrequency').textContent=currentPlan.frequency;
   $('#rulesRemaining').textContent=fmt(currentPlan.remaining_balance);
-  $('#splitRulesList').innerHTML=currentPlan.items.length?currentPlan.items.map(i=>`<div class="rule"><i class="rule-mark" style="background:${esc(i.color)}"></i><div><label>${esc(i.label)}</label><small>${Math.round(i.amount/currentPlan.salary*100)}% of salary</small></div><strong>${fmt(i.amount)}</strong></div>`).join(''):'<div class="empty-state">No split rules have been configured.</div>';
+  $('#splitRulesList').innerHTML=currentPlan.items.length?currentPlan.items.map(i=>itemLine(i,currentPlan.salary)).join(''):'<div class="empty-state">No split rules have been configured.</div>';
 }
 
 async function loadCollectionAccount(){
   try{
     const a=await api('/api/collection-account');
-    $('#collectionAccountName').textContent=a.account_name||'PaySplit demo account';
-    $('#collectionAccountNumber').textContent=a.account_number||'Unavailable';
+    $('#collectionAccountName').textContent=a.account_number?`${a.account_name||''}${a.bank_name?' · '+a.bank_name:''}`:`Status: ${a.status}`;
+    $('#collectionAccountNumber').textContent=a.account_number||'Not yet';
+    $('#collectionAccountHint').textContent=a.status==='Active'?'Pay your salary into this account. Each confirmed payment is split by your plan.':(a.message||'Verify your identity to get a dedicated account number for your salary.');
   }catch(e){
-    $('#collectionAccountName').textContent='Demo account unavailable';
+    $('#collectionAccountName').textContent='';
     $('#collectionAccountNumber').textContent='Unavailable';
+    $('#collectionAccountHint').textContent=e.message;
   }
 }
 
 $('#copyCollectionAccount').onclick=async()=>{
   const n=$('#collectionAccountNumber').textContent;
-  if(n&&n!=='Loading…'&&n!=='Unavailable'){
+  if(/^[0-9]{10}$/.test(n)){
     try{
       await navigator.clipboard.writeText(n);
-      toast('Demo account number copied.');
+      toast('Account number copied.');
     }catch(e){
       toast(n);
     }
@@ -616,7 +640,7 @@ function renderBeneficiaries(){
 
   const people=currentPlan?.beneficiaries||[];
 
-  list.innerHTML=people.length?`<div class="beneficiary-table"><div class="beneficiary-table-head"><span>RECIPIENT</span><span>BANK / ACCOUNT NUMBER</span><span>ALLOCATION</span><span>CATEGORY</span></div>${people.map(p=>`<div class="beneficiary-table-row"><span><i>↗</i><strong>${esc(p.name)}</strong></span><span><strong>${esc(p.bank_name||'PaySplit Demo Bank')}</strong><small class="account-meta">${esc(p.account_number||'Not provided')}</small></span><strong>${fmt(p.amount)}</strong><span>Salary beneficiary</span></div>`).join('')}</div>`:'<div class="empty-state"><strong>No beneficiaries added yet.</strong><span>Edit your salary plan to add a person or purpose.</span></div>';
+  list.innerHTML=people.length?`<div class="beneficiary-table"><div class="beneficiary-table-head"><span>RECIPIENT</span><span>BANK / ACCOUNT NUMBER</span><span>ALLOCATION</span><span>CATEGORY</span></div>${people.map(p=>`<div class="beneficiary-table-row"><span><i>↗</i><strong>${esc(p.name)}</strong></span><span><strong>${esc(p.bank_name||'Bank not set')}</strong><small class="account-meta">${esc(p.account_number||'Not provided')}</small></span><strong>${fmt(p.amount)}</strong><span>Salary beneficiary</span></div>`).join('')}</div>`:'<div class="empty-state"><strong>No beneficiaries added yet.</strong><span>Edit your salary plan to add a person or purpose.</span></div>';
 }
 
 const referenceLoad=load;
@@ -649,28 +673,78 @@ $('#noticeTrigger').onclick=()=>toast('You’re all caught up. Your next split i
 $('#closeKyc').onclick=()=>$('#kycDialog').close();
 $('#cancelKyc').onclick=()=>$('#kycDialog').close();
 
+let kycStep='identity';
+
+function setKycStep(view){
+  kycStep=view.next_step||'identity';
+  $('#kycStatus').textContent=view.status||'Not started';
+  $('#kycMessage').textContent=view.message||'';
+  const done=kycStep==='done';
+  $('#kycForm').classList.toggle('hidden',done);
+  $('#kycSelfieField').classList.toggle('hidden',kycStep!=='selfie');
+  if(view.id_type)$('#kycIdType').value=view.id_type;
+  $('#startKyc').disabled=done;
+  $('#startKyc').textContent=done?'Verified':(kycStep==='selfie'?'Check my selfie →':'Check my ID →');
+}
+
 async function openKyc(){
   try{
-    const current=await api('/api/kyc');
-    $('#kycStatus').textContent=current.status||'Not started';
-    $('#startKyc').textContent=current.status==='In progress'?'Verification in progress':'Start verification →';
-    $('#startKyc').disabled=current.status==='In progress';
+    setKycStep(await api('/api/kyc'));
+    $('#kycIdNumber').value='';
+    $('#kycSelfie').value='';
     $('#kycDialog').showModal();
   }catch(e){
     toast(e.message,true);
   }
 }
 
+function readAsDataUrl(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result);
+    reader.onerror=()=>reject(new Error('Could not read that photo. Try again.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 $('#startKyc').onclick=async()=>{
+  const id_type=$('#kycIdType').value;
+  const id_number=$('#kycIdNumber').value.replace(/\D/g,'');
+  if(id_number.length!==11){
+    $('#kycMessage').textContent=`Enter your 11-digit ${id_type.toUpperCase()}.`;
+    return;
+  }
+  const button=$('#startKyc');
+  button.disabled=true;
   try{
-    const result=await api('/api/kyc/start',{method:'POST',body:JSON.stringify({})});
-    $('#kycStatus').textContent=result.status;
-    $('#startKyc').textContent='Verification in progress';
-    $('#startKyc').disabled=true;
-    toast('Demo verification request recorded.');
+    if(kycStep==='selfie'){
+      const file=$('#kycSelfie').files[0];
+      if(!file){
+        $('#kycMessage').textContent='Take a selfie first.';
+        button.disabled=false;
+        return;
+      }
+      if(file.size>5*1024*1024){
+        $('#kycMessage').textContent='That photo is over 5 MB. Take a smaller one.';
+        button.disabled=false;
+        return;
+      }
+      button.textContent='Checking selfie…';
+      const selfie=await readAsDataUrl(file);
+      const view=await api('/api/kyc/liveness',{method:'POST',body:JSON.stringify({id_type,id_number,selfie})});
+      setKycStep(view);
+      if(view.status==='Approved'){
+        toast('Identity verified. Your salary account is being set up.');
+        loadCollectionAccount();
+      }
+    }else{
+      button.textContent='Checking ID…';
+      setKycStep(await api('/api/kyc/identity',{method:'POST',body:JSON.stringify({id_type,id_number})}));
+    }
     await loadChecklist();
   }catch(e){
-    toast(e.message,true);
+    $('#kycMessage').textContent=e.message;
+    try{setKycStep(await api('/api/kyc'));}catch(_){button.disabled=false;}
   }
 };
 
@@ -687,9 +761,9 @@ checklistAction=async function(key){
   }
   if(key==='collection_account'){
     try{
-      const a=await api('/api/collection-account');
-      toast(`Preview collection account ready · ${a.account_number}`);
-      await api('/api/setup-checklist/collection_account/complete',{method:'POST'});
+      const a=await api('/api/collection-account',{method:'POST',body:JSON.stringify({})});
+      toast(a.account_number?`Salary account ready · ${a.account_number}`:(a.message||`Salary account ${a.status}`));
+      await loadCollectionAccount();
       await loadChecklist();
     }catch(e){
       toast(e.message,true);
@@ -755,7 +829,7 @@ function handlePaystackReturn(){
   if(!result)return;
 
   if(result==='success'){
-    toast('Your Paystack test payment was verified and recorded. Wallet balances have not been changed.');
+    toast('Your Paystack test payment was verified. It now waits in your salary account and is split automatically if your identity is verified.');
   }else if(result==='failed'){
     toast('The Paystack payment was not successful. No funds were credited.',true);
   }

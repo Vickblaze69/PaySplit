@@ -1,15 +1,21 @@
 from __future__ import annotations
-import json, os, secrets, sqlite3, urllib.request, urllib.error
+import csv, io, json, os, secrets, sqlite3, urllib.request, urllib.error
 import hmac
 import hashlib
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
+from functools import wraps
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
-from flask import Flask, jsonify, redirect, render_template, request, session, send_from_directory
-from werkzeug.security import check_password_hash, generate_password_hash
-from money import from_cents, percentage_amount_cents, percentage_to_basis_points, to_cents
+from flask import Flask, Response, g, jsonify, redirect, render_template, request, session, send_from_directory
+from werkzeug.security import generate_password_hash
+
+import core
+import ledger
+import providers
+import storage
+from core import DomainError, money_label, naira, notify, now_iso
+from money import to_cents
 
 BASE_DIR=Path(__file__).resolve().parent
 try:
@@ -21,7 +27,7 @@ DATA_DIR=BASE_DIR/'data'
 DB_PATH=Path(os.environ.get('PAYSplit_DB', DATA_DIR/'paysplit.db'))
 app=Flask(__name__)
 app.secret_key=os.environ.get('PAYSplit_SECRET_KEY') or secrets.token_urlsafe(48)
-app.config.update(SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE='Lax',SESSION_COOKIE_SECURE=os.environ.get('PAYSplit_COOKIE_SECURE','0')=='1',PERMANENT_SESSION_LIFETIME=timedelta(days=30))
+app.config.update(SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE='Lax',SESSION_COOKIE_SECURE=os.environ.get('PAYSplit_COOKIE_SECURE','0')=='1',PERMANENT_SESSION_LIFETIME=timedelta(days=30),MAX_CONTENT_LENGTH=8*1024*1024)
 
 def supabase_config():
     url=os.environ.get('SUPABASE_URL','').strip().rstrip('/')
@@ -43,147 +49,36 @@ def supabase_request(path, payload=None, *, access_token=None, method='POST'):
         except Exception: detail={}
         message=detail.get('msg') or detail.get('message') or detail.get('error_description') or detail.get('error') or 'Supabase authentication request failed.'
         raise ValueError(message)
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise RuntimeError('Supabase could not be reached. Try again.')
 
-def paystack_request(path, payload=None, method='POST'):
-    secret_key = os.environ.get('PAYSTACK_SECRET_KEY', '').strip()
-
-    if not secret_key:
-        raise RuntimeError('Paystack secret key is not configured.')
-
-    headers = {
-        'Authorization': f'Bearer {secret_key}',
-        'Content-Type': 'application/json'
-    }
-
-    data = json.dumps(payload).encode() if payload is not None else None
-
-    req = urllib.request.Request(
-        'https://api.paystack.co' + path,
-        data=data,
-        headers=headers,
-        method=method
-    )
-
-    try:
-        with urllib.request.urlopen(req, timeout=30) as response:
-            return json.loads(response.read().decode())
-
-    except urllib.error.HTTPError as exc:
-        try:
-            result = json.loads(exc.read().decode())
-            message = result.get('message', 'Paystack request failed.')
-        except Exception:
-            message = 'Paystack request failed.'
-
-        raise ValueError(message)
-
-    except urllib.error.URLError:
-        raise RuntimeError('Could not connect to Paystack. Please try again.')
-
-def paystack_request(path, payload=None, method='GET'):
-    secret = os.environ.get('PAYSTACK_SECRET_KEY', '').strip()
-
-    if not secret:
-        raise RuntimeError('Paystack secret key is not configured.')
-
-    if not secret.startswith('sk_test_'):
-        raise RuntimeError('PaySplit is currently restricted to Paystack Test Mode.')
-
-    headers = {
-    'Authorization': f'Bearer {secret}',
-    'Content-Type': 'application/json',
-    'User-Agent': 'PaySplit/1.0 (Python Payment Integration)'
-}
-
-    data = json.dumps(payload).encode() if payload is not None else None
-
-    req = urllib.request.Request(
-        f'https://api.paystack.co/{path.lstrip("/")}',
-        data=data,
-        headers=headers,
-        method=method,
-    )
-
-    try:
-        with urllib.request.urlopen(req, timeout=30) as response:
-            result = json.loads(response.read().decode())
-
-        if not result.get('status'):
-            raise ValueError(result.get('message', 'Paystack request failed.'))
-
-        return result.get('data', {})
-
-    except urllib.error.HTTPError as exc:
-        raw = exc.read().decode(errors="replace")
-        try:
-            detail = json.loads(raw)
-            message = detail.get("message") or raw
-        except Exception:
-            message = raw or str(exc)
-        raise ValueError(f"Paystack HTTP {exc.code}: {message[:500]}")
-
-def now_iso(): return datetime.now(timezone.utc).isoformat()
 def get_db():
-    DATA_DIR.mkdir(parents=True,exist_ok=True); db=sqlite3.connect(DB_PATH); db.row_factory=sqlite3.Row; db.execute('PRAGMA foreign_keys=ON'); return db
+    DATA_DIR.mkdir(parents=True,exist_ok=True)
+    db=sqlite3.connect(DB_PATH,timeout=15); db.row_factory=sqlite3.Row
+    db.execute('PRAGMA foreign_keys=ON'); db.execute('PRAGMA busy_timeout=15000')
+    from flask import has_app_context
+    if has_app_context(): g.setdefault('open_dbs',[]).append(db)
+    return db
+
+@app.teardown_appcontext
+def close_dbs(_exc):
+    for db in g.pop('open_dbs',[]): db.close()
+
+CHECKLIST_KEYS=('account','email','kyc','collection_account','plan','first_preview')
 
 def init_db():
-    with get_db() as db:
-        db.executescript('''
-        CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT,email TEXT NOT NULL UNIQUE,name TEXT NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'user',email_verified INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '');
-        CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL DEFAULT 1,name TEXT NOT NULL,salary REAL NOT NULL,destination_name TEXT NOT NULL,destination_percentage REAL NOT NULL DEFAULT 0,savings REAL NOT NULL DEFAULT 0,frequency TEXT NOT NULL DEFAULT 'Monthly',beneficiaries_json TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS transactions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL DEFAULT 1,plan_id INTEGER,cycle_key TEXT,plan_name TEXT NOT NULL,salary REAL NOT NULL,total_allocated REAL NOT NULL,remaining_balance REAL NOT NULL,breakdown_json TEXT NOT NULL,status TEXT NOT NULL,executed_at TEXT NOT NULL,payin_id INTEGER,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,FOREIGN KEY(plan_id) REFERENCES plans(id) ON DELETE SET NULL);
-        CREATE TABLE IF NOT EXISTS ledger_entries(id INTEGER PRIMARY KEY AUTOINCREMENT,transaction_id INTEGER NOT NULL,user_id INTEGER NOT NULL DEFAULT 1,plan_id INTEGER,account_kind TEXT NOT NULL,account_ref TEXT NOT NULL,direction TEXT NOT NULL CHECK(direction IN ('debit','credit')),amount_kobo INTEGER NOT NULL CHECK(amount_kobo>0),entry_type TEXT NOT NULL,metadata_json TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL,FOREIGN KEY(transaction_id) REFERENCES transactions(id) ON DELETE RESTRICT,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS kyc_profiles(user_id INTEGER PRIMARY KEY,status TEXT NOT NULL DEFAULT 'Not started',provider TEXT,reference TEXT,updated_at TEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS collection_accounts(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL UNIQUE,provider TEXT NOT NULL DEFAULT 'simulation',account_number TEXT NOT NULL UNIQUE,account_name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'Active',created_at TEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS payins(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,provider_event_id TEXT NOT NULL UNIQUE,amount REAL NOT NULL,status TEXT NOT NULL,reference TEXT NOT NULL,received_at TEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS wallets(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,name TEXT NOT NULL,category TEXT NOT NULL,target REAL,balance REAL NOT NULL DEFAULT 0,created_at TEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,destination_type TEXT NOT NULL,destination_id INTEGER NOT NULL,mode TEXT NOT NULL CHECK(mode IN ('fixed','percentage')),value REAL NOT NULL,priority INTEGER NOT NULL DEFAULT 100,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,read_at TEXT,created_at TEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS setup_checklist(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,item_key TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0,completed_at TEXT,UNIQUE(user_id,item_key),FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS receipts(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,transaction_id INTEGER NOT NULL UNIQUE,receipt_number TEXT NOT NULL UNIQUE,created_at TEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,FOREIGN KEY(transaction_id) REFERENCES transactions(id) ON DELETE RESTRICT);
-        DROP INDEX IF EXISTS idx_transactions_user_cycle;
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_plan_cycle ON transactions(plan_id,cycle_key) WHERE cycle_key IS NOT NULL AND plan_id IS NOT NULL;
-        CREATE INDEX IF NOT EXISTS idx_ledger_transaction ON ledger_entries(transaction_id,id);
-        CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id,created_at DESC);
-        ''')
-        for table in ('plans','transactions','ledger_entries'):
-            cols={r['name'] for r in db.execute(f'PRAGMA table_info({table})')}
-            if 'user_id' not in cols: db.execute(f'ALTER TABLE {table} ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1')
-                    # PaySplit admin test-pay-in support
-        payin_cols = {
-            r['name'] for r in db.execute('PRAGMA table_info(payins)')
-        }
-
-        if 'plan_id' not in payin_cols:
-            db.execute(
-                'ALTER TABLE payins ADD COLUMN plan_id INTEGER'
-            )
-
-        if 'source' not in payin_cols:
-            db.execute(
-                "ALTER TABLE payins ADD COLUMN source TEXT NOT NULL DEFAULT 'user'"
-            )
-
-        # Prevent one confirmed pay-in from generating multiple splits.
-        db.execute('''
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_payin
-            ON transactions(payin_id)
-            WHERE payin_id IS NOT NULL
-        ''')
-        user_cols={r['name'] for r in db.execute('PRAGMA table_info(users)')}
-        if 'phone' not in user_cols: db.execute("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
-        demo=db.execute('SELECT id FROM users WHERE email=?',('demo@paysplit.local',)).fetchone()
-        if not demo and os.environ.get('PAYSplit_SEED_DEMO','0')=='1':
-            demo_id=db.execute('INSERT INTO users(email,name,password_hash,role,email_verified,created_at) VALUES(?,?,?,?,?,?)',('demo@paysplit.local','Annah Sunday',generate_password_hash('demo-password'),'user',1,now_iso())).lastrowid
-        else: demo_id=demo['id'] if demo else None
-        if demo_id:
-            for table in ('plans','transactions','ledger_entries'): db.execute(f'UPDATE {table} SET user_id=? WHERE user_id IS NULL OR user_id=0',(demo_id,))
-        # Historical successful/completed records in this app were simulations, not external transfers.
-        db.execute("UPDATE transactions SET status='Simulated' WHERE status IN ('Successful','Completed')")
-        checklist_keys=('account','email','kyc','collection_account','plan','first_preview')
-        for user_row in db.execute('SELECT id FROM users').fetchall():
-            for item_key in checklist_keys:
-                db.execute('INSERT OR IGNORE INTO setup_checklist(user_id,item_key) VALUES(?,?)',(user_row['id'],item_key))
+    db=get_db()
+    try:
+        storage.migrate(db)
+        with db:
+            demo=db.execute('SELECT id FROM users WHERE email=?',('demo@paysplit.local',)).fetchone()
+            if not demo and os.environ.get('PAYSplit_SEED_DEMO','0')=='1':
+                db.execute('INSERT INTO users(email,name,password_hash,role,email_verified,created_at) VALUES(?,?,?,?,?,?)',('demo@paysplit.local','Annah Sunday',generate_password_hash('demo-password'),'user',1,now_iso()))
+            for user_row in db.execute('SELECT id FROM users').fetchall():
+                for item_key in CHECKLIST_KEYS:
+                    db.execute('INSERT OR IGNORE INTO setup_checklist(user_id,item_key) VALUES(?,?)',(user_row['id'],item_key))
+    finally:
+        db.close()
 
 def err(message,status=400): return jsonify({'error':message}),status
 def current_user(db):
@@ -194,67 +89,62 @@ def current_user(db):
         row=db.execute('SELECT * FROM users WHERE email=?',('demo@paysplit.local',)).fetchone()
         if row: session['user_id']=row['id']
     return row
-def notify(db,uid,kind,title,body): db.execute('INSERT INTO notifications(user_id,kind,title,body,created_at) VALUES(?,?,?,?,?)',(uid,kind,title,body,now_iso()))
+
+def api_route(admin=False):
+    """Open a database transaction, load the signed-in user, and turn DomainError into a JSON error.
+    The route gets (db, user) and runs inside one transaction: it all commits or none of it does."""
+    def wrap(fn):
+        @wraps(fn)
+        def inner(*args,**kwargs):
+            db=get_db()
+            try:
+                with db:
+                    u=current_user(db)
+                    if not u: return err('Authentication required',401)
+                    if admin and u['role']!='admin': return err('Admin access required',403)
+                    return fn(db,u,*args,**kwargs)
+            except DomainError as exc:
+                return err(str(exc),exc.status)
+            except providers.ProviderNotConfigured as exc:
+                return err(str(exc),503)
+            finally:
+                db.close()
+        return inner
+    return wrap
+
+def json_body():
+    p=request.get_json(silent=True)
+    if not isinstance(p,dict): raise DomainError('Request body must be a JSON object')
+    return p
+
 CHECKLIST_ITEMS=(
     ('account','Create your account','Your PaySplit workspace is ready.','complete'),
     ('email','Verify your email','Confirm your email so we can keep your account secure.','preview'),
-    ('kyc','Review identity verification','Identity verification is available as a preview step until a provider is connected.','preview'),
-    ('collection_account','Set up a collection account','Preview where your salary would be received.','preview'),
+    ('kyc','Verify your identity','Confirm your NIN or BVN and take a selfie. Splits run only after this is approved.','kyc'),
+    ('collection_account','Get your salary account','After verification, PaySplit opens a dedicated account number for your salary.','collection'),
     ('plan','Create your first salary plan','Choose how your salary should be allocated.','plan'),
-    ('first_preview','Preview your first split','Review the allocation before anything is run.','preview'),
+    ('first_preview','Split your first salary','Your first confirmed salary payment is split by your plan.','preview'),
 )
 def ensure_checklist(db,uid):
     for item_key,_,_,_ in CHECKLIST_ITEMS: db.execute('INSERT OR IGNORE INTO setup_checklist(user_id,item_key) VALUES(?,?)',(uid,item_key))
 def checklist_payload(db,u):
     ensure_checklist(db,u['id'])
     plan=db.execute('SELECT id FROM plans WHERE user_id=? LIMIT 1',(u['id'],)).fetchone()
-    kyc=db.execute("SELECT status FROM kyc_profiles WHERE user_id=?",(u['id'],)).fetchone()
-    collection=db.execute('SELECT id FROM collection_accounts WHERE user_id=?',(u['id'],)).fetchone()
-    preview=db.execute('SELECT id FROM transactions WHERE user_id=? LIMIT 1',(u['id'],)).fetchone()
-    dynamic={'account':True,'email':bool(u['email_verified']),'kyc':bool(kyc and kyc['status']=='Approved'),'collection_account':bool(collection),'plan':bool(plan),'first_preview':bool(preview)}
+    account=core.salary_account_row(db,u['id'])
+    split=db.execute("SELECT id FROM transactions WHERE user_id=? AND payin_id IS NOT NULL LIMIT 1",(u['id'],)).fetchone()
+    dynamic={'account':True,'email':bool(u['email_verified']),'kyc':core.kyc_status(db,u['id'])=='Approved','collection_account':bool(account and account['status']=='Active'),'plan':bool(plan),'first_preview':bool(split)}
     out=[]
     for item_key,title,description,kind in CHECKLIST_ITEMS:
         row=db.execute('SELECT completed,completed_at FROM setup_checklist WHERE user_id=? AND item_key=?',(u['id'],item_key)).fetchone()
-        complete=dynamic[item_key] or bool(row and row['completed'])
+        complete=dynamic[item_key] or (item_key in ('account','plan') and bool(row and row['completed']))
         out.append({'id':item_key,'title':title,'description':description,'kind':kind,'status':'complete' if complete else 'pending','completed_at':row['completed_at'] if row else None})
     completed=sum(x['status']=='complete' for x in out)
     return {'items':out,'completed':completed,'total':len(out),'percent':round(completed/len(out)*100)}
-def cycle_key_for(frequency):
-    d=datetime.now(timezone.utc)
-    if frequency=='Weekly': y,w,_=d.isocalendar(); return f'{y}-W{w:02d}'
-    if frequency=='Biweekly': y,w,_=d.isocalendar(); return f'{y}-BW{((w-1)//2)+1:02d}'
-    return d.strftime('%Y-%m')
-
-def build_breakdown(p:dict[str,Any]):
-    salary=to_cents(p.get('salary'),'Salary',allow_zero=False); pct=percentage_to_basis_points(p.get('destination_percentage',0),'Destination percentage'); savings=to_cents(p.get('savings',0),'Savings'); dest=str(p.get('destination_name') or 'Everyday account').strip() or 'Everyday account'
-    if len(dest)>80: raise ValueError('Destination names must be 80 characters or fewer')
-    people=p.get('beneficiaries') or []
-    if not isinstance(people,list): raise ValueError('Beneficiaries must be a list')
-    if len(people)>25: raise ValueError('A plan can have at most 25 beneficiaries')
-    clean=[]
-    for x in people:
-        if not isinstance(x,dict): raise ValueError('Each beneficiary must be an object')
-        name=str(x.get('name','')).strip()
-        if not name: raise ValueError('Every beneficiary needs a name')
-        amount=to_cents(x.get('amount'),f'Amount for {name}')
-        bank_name=str(x.get('bank_name') or 'PaySplit Demo Bank').strip()[:60]
-        account_number=str(x.get('account_number') or '').strip().replace(' ','').replace('-','')
-        if account_number and (len(account_number)!=10 or not account_number.isascii() or not account_number.isdigit()): raise ValueError(f'Account number for {name} must be 10 digits')
-        clean.append({'name':name,'amount':from_cents(amount),'amount_cents':amount,'bank_name':bank_name,'account_number':account_number})
-    dest_amount=percentage_amount_cents(salary,pct); people_total=sum(x['amount_cents'] for x in clean); total=dest_amount+people_total+savings
-    if total>salary: raise ValueError(f'Allocations exceed salary by ₦{from_cents(total-salary):,.2f}')
-    items=[{'label':'Savings','amount':from_cents(savings),'kind':'savings','color':'#b7f36b'},{'label':dest,'amount':from_cents(dest_amount),'kind':'destination','color':'#8b7cff'}]
-    items += [{'label':x['name'],'amount':x['amount'],'kind':'beneficiary','color':'#f7b955'} for x in clean]
-    return {'salary':from_cents(salary),'destination_name':dest,'destination_percentage':from_cents(pct),'destination_amount':from_cents(dest_amount),'savings':from_cents(savings),'beneficiaries':[{'name':x['name'],'amount':x['amount'],'bank_name':x['bank_name'],'account_number':x['account_number']} for x in clean],'beneficiary_total':from_cents(people_total),'total_allocated':from_cents(total),'remaining_balance':from_cents(salary-total),'allocation_percent':round(total/salary*100,1),'items':items}
-
-def plan_dict(r):
-    p={'salary':r['salary'],'destination_name':r['destination_name'],'destination_percentage':r['destination_percentage'],'savings':r['savings'],'beneficiaries':json.loads(r['beneficiaries_json'])}; out={'id':r['id'],'name':r['name'],'frequency':r['frequency'],'created_at':r['created_at'],'updated_at':r['updated_at'],**build_breakdown(p)}
-    fields={k:out[k] for k in ('id','name','frequency','salary','destination_name','destination_percentage','savings','beneficiaries','updated_at')}; out['plan_version']=sha256(json.dumps(fields,sort_keys=True,separators=(',',':')).encode()).hexdigest(); return out
 
 def owned_plan(db,pid,uid): return db.execute('SELECT * FROM plans WHERE id=? AND user_id=?',(pid,uid)).fetchone()
 @app.after_request
 def headers(r):
-    r.headers.setdefault('X-Content-Type-Options','nosniff'); r.headers.setdefault('Referrer-Policy','strict-origin-when-cross-origin'); r.headers.setdefault('Permissions-Policy','camera=(), microphone=(), geolocation=()'); return r
+    r.headers.setdefault('X-Content-Type-Options','nosniff'); r.headers.setdefault('Referrer-Policy','strict-origin-when-cross-origin'); r.headers.setdefault('Permissions-Policy','camera=(self), microphone=(), geolocation=()'); return r
 @app.get('/')
 def index(): return render_template('landing.html')
 
@@ -486,891 +376,500 @@ def update_password():
         if not u:return err('Authentication required',401)
         token=session.get('supabase_access_token')
         if not token:return err('Please sign in again before changing your password.',401)
+        # Re-check the current password, so an unattended signed-in browser cannot change it.
+        try: supabase_request('token?grant_type=password',{'email':u['email'],'password':old})
+        except ValueError:return err('Your current password is incorrect.',401)
+        except RuntimeError as exc:return err(str(exc),503)
         try: supabase_request('user',{'password':new},access_token=token,method='PUT')
         except (ValueError,RuntimeError) as exc:return err(str(exc),400 if isinstance(exc,ValueError) else 503)
         notify(db,u['id'],'security','Password updated','Your account password was changed.')
         return jsonify({'ok':True})
 
+
+# ------------------------------------------------------------------ setup checklist
 @app.get('/api/setup-checklist')
-def setup_checklist():
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        return jsonify(checklist_payload(db,u))
+@api_route()
+def setup_checklist(db,u): return jsonify(checklist_payload(db,u))
 
 @app.post('/api/setup-checklist/<item_key>/complete')
-def complete_setup_item(item_key):
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        allowed={x[0] for x in CHECKLIST_ITEMS}
-        if item_key not in allowed:return err('Checklist item not found',404)
-        # Provider-dependent steps remain truthful: only mark account/setup acknowledgement here.
-        if item_key in {'kyc','collection_account','email'}: return err('This step requires its provider workflow and cannot be completed manually',409)
-        ensure_checklist(db,u['id']); db.execute('UPDATE setup_checklist SET completed=1,completed_at=? WHERE user_id=? AND item_key=?',(now_iso(),u['id'],item_key)); return jsonify(checklist_payload(db,u))
+@api_route()
+def complete_setup_item(db,u,item_key):
+    if item_key not in {x[0] for x in CHECKLIST_ITEMS}: return err('Checklist item not found',404)
+    # Steps backed by a provider or by real money stay truthful: they complete only when that happens.
+    if item_key not in {'account','plan'}: return err('This step completes on its own when it actually happens.',409)
+    ensure_checklist(db,u['id']); db.execute('UPDATE setup_checklist SET completed=1,completed_at=? WHERE user_id=? AND item_key=?',(now_iso(),u['id'],item_key)); return jsonify(checklist_payload(db,u))
 
+# ------------------------------------------------------------------ plans and runs
 @app.get('/api/plans')
-def plans():
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        return jsonify([plan_dict(r) for r in db.execute('SELECT * FROM plans WHERE user_id=? ORDER BY updated_at DESC',(u['id'],)).fetchall()])
+@api_route()
+def plans(db,u): return jsonify([core.plan_view(r) for r in db.execute('SELECT * FROM plans WHERE user_id=? ORDER BY updated_at DESC, id DESC',(u['id'],)).fetchall()])
+
 @app.post('/api/plans')
-def create_plan():
-    p=request.get_json(silent=True)
-    if not isinstance(p,dict):return err('Request body must be a JSON object')
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        try:
-            b=build_breakdown(p); name=str(p.get('name') or 'My salary plan').strip() or 'My salary plan'; freq=str(p.get('frequency') or 'Monthly')
-            if freq not in {'Weekly','Biweekly','Monthly'}:raise ValueError('Choose a valid pay-cycle frequency')
-        except ValueError as ex:return err(str(ex))
-        ts=now_iso(); pid=db.execute('INSERT INTO plans(user_id,name,salary,destination_name,destination_percentage,savings,frequency,beneficiaries_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',(u['id'],name,b['salary'],b['destination_name'],b['destination_percentage'],b['savings'],freq,json.dumps(b['beneficiaries']),ts,ts)).lastrowid; return jsonify(plan_dict(db.execute('SELECT * FROM plans WHERE id=?',(pid,)).fetchone())),201
+@api_route()
+def create_plan(db,u):
+    pid=core.save_plan(db,u['id'],json_body())
+    return jsonify(core.plan_view(owned_plan(db,pid,u['id']))),201
+
 @app.put('/api/plans/<int:pid>')
-def update_plan(pid):
-    p=request.get_json(silent=True)
-    if not isinstance(p,dict):return err('Request body must be a JSON object')
-    with get_db() as db:
-        u=current_user(db); row=owned_plan(db,pid,u['id']) if u else None
-        if not u:return err('Authentication required',401)
-        if not row:return err('Plan not found',404)
-        try:
-            b=build_breakdown(p); name=str(p.get('name') or 'My salary plan').strip() or 'My salary plan'; freq=str(p.get('frequency') or 'Monthly')
-            if freq not in {'Weekly','Biweekly','Monthly'}:raise ValueError('Choose a valid pay-cycle frequency')
-        except ValueError as ex:return err(str(ex))
-        db.execute('UPDATE plans SET name=?,salary=?,destination_name=?,destination_percentage=?,savings=?,frequency=?,beneficiaries_json=?,updated_at=? WHERE id=? AND user_id=?',(name,b['salary'],b['destination_name'],b['destination_percentage'],b['savings'],freq,json.dumps(b['beneficiaries']),now_iso(),pid,u['id'])); return jsonify(plan_dict(db.execute('SELECT * FROM plans WHERE id=?',(pid,)).fetchone()))
+@api_route()
+def update_plan(db,u,pid):
+    body=json_body()
+    if not owned_plan(db,pid,u['id']): return err('Plan not found',404)
+    core.save_plan(db,u['id'],body,pid)
+    return jsonify(core.plan_view(owned_plan(db,pid,u['id'])))
+
+def payin_view(p):
+    return {'id':p['id'],'reference':p['reference'],'amount':naira(p['amount_kobo']),'amount_kobo':p['amount_kobo'],'source':p['source'],'confirmed_at':p['confirmed_at']}
+
 @app.get('/api/plans/<int:pid>/preview')
-def preview(pid):
-    with get_db() as db:
-        u=current_user(db); row=owned_plan(db,pid,u['id']) if u else None
-        if not u:return err('Authentication required',401)
-        if not row:return err('Plan not found',404)
-        p=plan_dict(row); return jsonify({'mode':'preview','plan':p,'cycle_key':cycle_key_for(p['frequency']),'previewed_at':now_iso()})
+@api_route()
+def preview(db,u,pid):
+    row=owned_plan(db,pid,u['id'])
+    if not row: return err('Plan not found',404)
+    plan=core.plan_view(row); payin=core.next_unsplit_payin(db,u['id']); kyc=core.kyc_status(db,u['id'])
+    out={'mode':'preview','plan':plan,'kyc_status':kyc,'payin':payin_view(payin) if payin else None,'previewed_at':now_iso()}
+    if payin:
+        salary=payin['amount_kobo']; available=min(salary,max(0,ledger.balance(db,ledger.salary_account(u['id']))))
+        split=core.plan_split(salary,core.plan_rules(core.plan_from_row(row)),available)
+        out['split']={'salary':naira(salary),'available':naira(available),'total_allocated':naira(split.total_allocated_kobo),'remaining_balance':naira(split.remainder_kobo),'status':split.status,'items':core.allocation_items(split)}
+    if kyc!='Approved': out.update(can_run=False,blocked_reason='Verify your identity before you run a split.')
+    elif not payin: out.update(can_run=False,blocked_reason='There is no confirmed salary payment waiting to be split. Splits run on money that has actually arrived.')
+    else: out.update(can_run=True,blocked_reason=None)
+    return jsonify(out)
+
 @app.post('/api/plans/<int:pid>/execute')
-def execute(pid):
-    p=request.get_json(silent=True)
-    if not isinstance(p,dict):return err('Request body must be a JSON object')
-    with get_db() as db:
-        u=current_user(db); row=owned_plan(db,pid,u['id']) if u else None
-        if not u:return err('Authentication required',401)
-        if not row:return err('Plan not found',404)
-        plan=plan_dict(row)
-        if not p.get('plan_version') or not p.get('cycle_key'):return err('Preview this plan and submit its version and cycle key before simulating.',400)
-        if p['plan_version']!=plan['plan_version']:return err('This plan changed after preview. Preview it again before executing.',409)
-        cycle=cycle_key_for(plan['frequency'])
-        if p['cycle_key']!=cycle:return err('The preview cycle has expired. Preview the current cycle again.',409)
-        ts=now_iso()
-        try: tid=db.execute('INSERT INTO transactions(user_id,plan_id,cycle_key,plan_name,salary,total_allocated,remaining_balance,breakdown_json,status,executed_at) VALUES(?,?,?,?,?,?,?,?,?,?)',(u['id'],pid,cycle,plan['name'],plan['salary'],plan['total_allocated'],plan['remaining_balance'],json.dumps(plan['items']),'Simulated',ts)).lastrowid
-        except sqlite3.IntegrityError:return err('This plan has already been executed for the current pay cycle',409)
-        for item in plan['items']:
-            amount=to_cents(item['amount'],f"Ledger amount for {item['label']}",allow_zero=True)
-            if amount==0:continue
-            meta=json.dumps({'label':item['label'],'kind':item['kind']},sort_keys=True)
-            db.execute('INSERT INTO ledger_entries(transaction_id,user_id,plan_id,account_kind,account_ref,direction,amount_kobo,entry_type,metadata_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',(tid,u['id'],pid,'salary_account','salary','debit',amount,'split_debit',meta,ts)); db.execute('INSERT INTO ledger_entries(transaction_id,user_id,plan_id,account_kind,account_ref,direction,amount_kobo,entry_type,metadata_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',(tid,u['id'],pid,item['kind'],f"{item['kind']}:{item['label']}",'credit',amount,'split_credit',meta,ts))
-        receipt=f"PS-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{tid:06d}"; db.execute('INSERT INTO receipts(user_id,transaction_id,receipt_number,created_at) VALUES(?,?,?,?)',(u['id'],tid,receipt,ts)); notify(db,u['id'],'split','Pay cycle simulation completed',f"{plan['name']} was simulated. No real money was moved."); return jsonify({'id':tid,'status':'Simulated','cycle_key':cycle,'executed_at':ts,'receipt_number':receipt,'plan':plan})
+@api_route()
+def execute(db,u,pid):
+    p=json_body(); row=owned_plan(db,pid,u['id'])
+    if not row: return err('Plan not found',404)
+    if not p.get('plan_version') or not p.get('payin_id'): return err('Preview this plan first, then confirm the run from the preview.',400)
+    core.require_verified(db,u['id'],'run a split')
+    if p['plan_version']!=core.plan_view(row)['plan_version']: return err('This plan changed after preview. Preview it again before running it.',409)
+    payin=core.next_unsplit_payin(db,u['id'])
+    if not payin: return err('There is no confirmed salary payment waiting to be split.',409)
+    if str(p['payin_id'])!=str(payin['id']): return err('The salary payment changed after preview. Preview it again.',409)
+    result=core.run_split(db,u['id'],row,payin['id'],trigger='manual')
+    tx=db.execute('SELECT * FROM transactions WHERE id=?',(result['transaction_id'],)).fetchone()
+    return jsonify({'id':tx['id'],**result,'executed_at':tx['executed_at'],'transaction':core.transaction_view(tx)})
 
 @app.get('/api/transactions')
-def transaction_list():
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        rows=db.execute('SELECT * FROM transactions WHERE user_id=? ORDER BY executed_at DESC',(u['id'],)).fetchall(); return jsonify([{'id':r['id'],'plan_id':r['plan_id'],'plan_name':r['plan_name'],'salary':r['salary'],'total_allocated':r['total_allocated'],'remaining_balance':r['remaining_balance'],'breakdown':json.loads(r['breakdown_json']),'status':r['status'],'executed_at':r['executed_at']} for r in rows])
+@api_route()
+def transaction_list(db,u):
+    rows=db.execute('SELECT * FROM transactions WHERE user_id=? ORDER BY executed_at DESC, id DESC',(u['id'],)).fetchall()
+    return jsonify([core.transaction_view(r) for r in rows])
+
 @app.get('/api/transactions/<int:tid>/ledger')
-def transaction_ledger(tid):
-    with get_db() as db:
-        u=current_user(db); rows=db.execute('SELECT * FROM ledger_entries WHERE transaction_id=? AND user_id=? ORDER BY id',(tid,u['id'] if u else -1)).fetchall() if u else []
-        if not u:return err('Authentication required',401)
-        if not rows:return err('Ledger entries not found',404)
-        entries=[]
-        for r in rows: entries.append({**{k:r[k] for k in ('id','transaction_id','plan_id','account_kind','account_ref','direction','amount_kobo','entry_type','created_at')},'amount':from_cents(r['amount_kobo']),'metadata':json.loads(r['metadata_json'])})
-        debit=sum(x['amount_kobo'] for x in entries if x['direction']=='debit'); credit=sum(x['amount_kobo'] for x in entries if x['direction']=='credit'); return jsonify({'transaction_id':tid,'entries':entries,'balanced':debit==credit,'debit_total_kobo':debit,'credit_total_kobo':credit})
-    
-def process_confirmed_payin(db, payin, result):
-    """Verify a successful Paystack payment and split it exactly once."""
+@api_route()
+def transaction_ledger(db,u,tid):
+    tx=db.execute('SELECT * FROM transactions WHERE id=? AND user_id=?',(tid,u['id'])).fetchone()
+    if not tx: return err('Transaction not found',404)
+    rows=db.execute('''SELECT j.reference,j.kind,j.description,j.created_at,p.id,p.account_code,p.direction,p.amount_kobo
+        FROM ledger_journals j JOIN ledger_postings p ON p.journal_id=j.id
+        WHERE j.user_id=? AND (j.transaction_id=? OR (? IS NOT NULL AND j.payin_id=?)) ORDER BY j.id,p.id''',(u['id'],tid,tx['payin_id'],tx['payin_id'])).fetchall()
+    if not rows: return err('This run has no ledger entries (it moved no money).',404)
+    entries=[{'id':r['id'],'journal':r['reference'],'kind':r['kind'],'description':r['description'],'account':r['account_code'],'account_label':core.account_label(r['account_code']),'direction':r['direction'],'amount_kobo':r['amount_kobo'],'amount':naira(r['amount_kobo']),'created_at':r['created_at']} for r in rows]
+    debit=sum(x['amount_kobo'] for x in entries if x['direction']=='debit'); credit=sum(x['amount_kobo'] for x in entries if x['direction']=='credit')
+    return jsonify({'transaction_id':tid,'entries':entries,'balanced':debit==credit,'debit_total_kobo':debit,'credit_total_kobo':credit})
 
-    reference = payin['reference']
+@app.get('/api/balances')
+@api_route()
+def balances(db,u): return jsonify(core.balances_view(db,u['id']))
 
-    if result.get('reference') != reference:
-        raise ValueError('Payment reference does not match.')
+# ------------------------------------------------------------------ identity verification (KYC)
+def kyc_view(db,uid):
+    r=db.execute('SELECT * FROM kyc_profiles WHERE user_id=?',(uid,)).fetchone()
+    if not r: return {'status':'Not started','identity_passed':False,'next_step':'identity'}
+    status=r['status']; step='done' if status=='Approved' else ('selfie' if r['identity_passed'] else 'identity')
+    return {'status':status,'provider':r['provider'],'id_type':r['id_type'],'id_last4':r['id_last4'],'identity_passed':bool(r['identity_passed']),'message':r['message'],'updated_at':r['updated_at'],'next_step':step}
 
-    if result.get('status') != 'success':
-        raise ValueError('Paystack has not confirmed this payment.')
+def clean_id(p):
+    id_type=str(p.get('id_type') or '').strip().lower(); id_number=''.join(ch for ch in str(p.get('id_number') or '') if ch.isdigit())
+    if id_type not in ('nin','bvn'): raise DomainError('Choose NIN or BVN.')
+    if len(id_number)!=11: raise DomainError(f'A {id_type.upper()} is 11 digits.')
+    return id_type,id_number
 
-    amount_kobo = to_cents(payin['amount'], 'Pay-in amount')
+@app.get('/api/kyc')
+@api_route()
+def kyc(db,u): return jsonify(kyc_view(db,u['id']))
 
-    if result.get('amount') != amount_kobo:
-        raise ValueError('Payment amount does not match.')
+@app.post('/api/kyc/identity')
+@api_route()
+def kyc_identity(db,u):
+    """Step 1: look up the NIN or BVN. The full number is never stored; only its type and last 4 digits."""
+    if core.kyc_status(db,u['id'])=='Approved': return err('Your identity is already verified.',409)
+    id_type,id_number=clean_id(json_body())
+    provider=providers.verification_provider()
+    result=provider.check_identity(id_type,id_number)
+    if result.outcome=='error': return err(result.message,502)
+    if result.outcome=='not_found':
+        core.set_kyc(db,u['id'],status='Action required',provider=provider.name,id_type=id_type,id_last4=id_number[-4:],identity_passed=0,message=result.message)
+        return jsonify(kyc_view(db,u['id'])),422
+    core.set_kyc(db,u['id'],status='In progress',provider=provider.name,reference=result.reference,id_type=id_type,id_last4=id_number[-4:],identity_passed=1,message='Number confirmed. Take a selfie to finish.')
+    return jsonify(kyc_view(db,u['id']))
 
-    if result.get('currency') != 'NGN':
-        raise ValueError('Payment currency does not match.')
+@app.post('/api/kyc/liveness')
+@api_route()
+def kyc_liveness(db,u):
+    """Step 2: a live selfie that must match the ID record. Approval is what unlocks splits and the salary account."""
+    p=json_body(); row=db.execute('SELECT * FROM kyc_profiles WHERE user_id=?',(u['id'],)).fetchone()
+    if not row or not row['identity_passed']: return err('Confirm your NIN or BVN first.',409)
+    if row['status']=='Approved': return err('Your identity is already verified.',409)
+    id_type,id_number=clean_id(p)
+    if id_type!=row['id_type'] or id_number[-4:]!=row['id_last4']: return err('Use the same NIN or BVN you confirmed in step 1.',409)
+    provider=providers.verification_provider()
+    result=provider.check_liveness(id_type,id_number,str(p.get('selfie') or ''))
+    if result.outcome=='error': return err(result.message,502)
+    if result.outcome=='failed':
+        core.set_kyc(db,u['id'],status='Action required',message=result.message)
+        return jsonify(kyc_view(db,u['id'])),422
+    core.set_kyc(db,u['id'],status='Approved',message=None)
+    notify(db,u['id'],'kyc','Identity verified','You can now receive your salary into PaySplit and run splits.',f"kyc-approved:{u['id']}")
+    out=kyc_view(db,u['id']); out['salary_account']=provision_salary_account(db,u)
+    return jsonify(out)
 
-    customer = result.get('customer') or {}
+# ------------------------------------------------------------------ salary (collection) account
+def salary_account_view(row):
+    if not row: return {'status':'Not created','account_number':None,'account_name':None,'bank_name':None,'message':'Verify your identity to get a salary account.'}
+    return {'status':row['status'],'provider':row['provider'],'account_number':row['account_number'],'account_name':row['account_name'],'bank_name':row['bank_name'],'message':row['message']}
 
-    user = db.execute(
-        'SELECT * FROM users WHERE id=?',
-        (payin['user_id'],)
-    ).fetchone()
-
-    if not user:
-        raise ValueError('Payment user does not exist.')
-
-    if customer.get('email', '').lower() != user['email'].lower():
-        raise ValueError('Payment customer does not match.')
-
-    # Do not process an already-confirmed payment twice.
-    existing = db.execute(
-        'SELECT id FROM transactions WHERE payin_id=?',
-        (payin['id'],)
-    ).fetchone()
-
-    if existing:
-        return {'duplicate': True, 'transaction_id': existing['id']}
-
-    if payin['status'] == 'Confirmed':
-        return {'duplicate': True}
-
-    if payin['status'] != 'Pending':
-        raise ValueError('This payment is not pending.')
-
-    # Ordinary user checkout remains a funding payment.
-    # Admin salary test-pay-ins have an associated salary plan.
-    if payin['plan_id'] is None:
-        db.execute(
-            "UPDATE payins SET status='Confirmed' WHERE id=? AND status='Pending'",
-            (payin['id'],)
-        )
-        notify(
-            db, user['id'], 'payin',
-            'Payment received',
-            f'Your Paystack payment of ₦{from_cents(amount_kobo):,.2f} was verified.'
-        )
-        return {'duplicate': False, 'split': False}
-
-    plan_row = db.execute(
-        'SELECT * FROM plans WHERE id=? AND user_id=?',
-        (payin['plan_id'], user['id'])
-    ).fetchone()
-
-    if not plan_row:
-        raise ValueError('The salary plan for this payment was not found.')
-
-    plan = plan_dict(plan_row)
-
-    if to_cents(plan['salary'], 'Plan salary') != amount_kobo:
-        raise ValueError('The payment amount does not match the salary plan.')
-
-    ts = now_iso()
-
-    # NULL cycle_key allows a real pay-in to be recorded separately
-    # from an earlier simulated plan execution.
-    tid = db.execute(
-        '''INSERT INTO transactions
-        (user_id, plan_id, cycle_key, plan_name, salary,
-         total_allocated, remaining_balance, breakdown_json,
-         status, executed_at, payin_id)
-        VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)''',
-        (
-            user['id'],
-            plan['id'],
-            plan['name'],
-            plan['salary'],
-            plan['total_allocated'],
-            plan['remaining_balance'],
-            json.dumps(plan['items']),
-            'Completed',
-            ts,
-            payin['id']
-        )
-    ).lastrowid
-
-    # Every allocation has a matching debit and credit.
-    for item in plan['items']:
-        amount = to_cents(
-            item['amount'],
-            f"Ledger amount for {item['label']}",
-            allow_zero=True
-        )
-
-        if amount == 0:
-            continue
-
-        meta = json.dumps({
-            'label': item['label'],
-            'kind': item['kind'],
-            'payin_reference': reference
-        }, sort_keys=True)
-
-        db.execute(
-            '''INSERT INTO ledger_entries
-            (transaction_id, user_id, plan_id, account_kind,
-             account_ref, direction, amount_kobo, entry_type,
-             metadata_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-            (
-                tid, user['id'], plan['id'],
-                'salary_account', 'salary',
-                'debit', amount, 'split_debit', meta, ts
-            )
-        )
-
-        db.execute(
-            '''INSERT INTO ledger_entries
-            (transaction_id, user_id, plan_id, account_kind,
-             account_ref, direction, amount_kobo, entry_type,
-             metadata_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-            (
-                tid, user['id'], plan['id'],
-                item['kind'], f"{item['kind']}:{item['label']}",
-                'credit', amount, 'split_credit', meta, ts
-            )
-        )
-
-    receipt = (
-        f"PS-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{tid:06d}"
-    )
-
-    db.execute(
-        '''INSERT INTO receipts
-        (user_id, transaction_id, receipt_number, created_at)
-        VALUES (?, ?, ?, ?)''',
-        (user['id'], tid, receipt, ts)
-    )
-
-    updated = db.execute(
-        "UPDATE payins SET status='Confirmed' WHERE id=? AND status='Pending'",
-        (payin['id'],)
-    )
-
-    if updated.rowcount != 1:
-        raise ValueError('Payment was already processed.')
-
-    notify(
-        db,
-        user['id'],
-        'payin',
-        'Salary received',
-        f'Your salary payment of ₦{from_cents(amount_kobo):,.2f} was verified.'
-    )
-
-    notify(
-        db,
-        user['id'],
-        'split',
-        'Salary split completed',
-        f'{plan["name"]} was processed successfully. Receipt: {receipt}'
-    )
-
-    return {
-        'duplicate': False,
-        'split': True,
-        'transaction_id': tid,
-        'receipt_number': receipt
-    }
-
-@app.post('/api/admin/payins/initialize')
-def admin_payin_initialize():
-    p = request.get_json(silent=True) or {}
-
+def provision_salary_account(db,u):
+    """Open (or read back) the user's dedicated salary account with the payment provider (FR-07)."""
+    row=core.salary_account_row(db,u['id'])
+    if row and row['status']=='Active': return salary_account_view(row)
     try:
-        user_id = int(p.get('user_id'))
-        plan_id = int(p.get('plan_id'))
-        amount_kobo = to_cents(
-            p.get('amount'), 'Amount', allow_zero=False
-        )
-    except (ValueError, TypeError):
-        return err('Enter a valid user, plan and amount.')
+        payments=providers.payment_provider()
+    except providers.ProviderNotConfigured as exc:
+        return {**salary_account_view(row),'message':str(exc)}
+    names=(u['name'] or 'PaySplit User').split(); first=names[0]; last=' '.join(names[1:]) or first
+    result=payments.provision_salary_account(user_id=u['id'],email=u['email'],first_name=first,last_name=last,phone=u['phone'] or '')
+    core.save_salary_account(db,u['id'],payments.name,result)
+    if result.status=='Active': notify(db,u['id'],'account','Salary account ready',f'Your salary account number is {result.account_number} ({result.bank_name}).',f"salary-account:{u['id']}")
+    return salary_account_view(core.salary_account_row(db,u['id']))
 
-    if amount_kobo < 10000 or amount_kobo > 100000000:
-        return err('Test payment must be between ₦100 and ₦1,000,000.')
+@app.get('/api/collection-account')
+@api_route()
+def collection_account(db,u): return jsonify(salary_account_view(core.salary_account_row(db,u['id'])))
 
-    with get_db() as db:
-        admin = current_user(db)
+@app.post('/api/collection-account')
+@api_route()
+def collection_account_create(db,u):
+    core.require_verified(db,u['id'],'get a salary account')
+    view=provision_salary_account(db,u)
+    return jsonify(view),(200 if view['status']=='Active' else 502 if view['status']=='Failed' else 202)
 
-        if not admin:
-            return err('Authentication required', 401)
-
-        if admin['role'] != 'admin':
-            return err('Admin access required', 403)
-
-        user = db.execute(
-            'SELECT * FROM users WHERE id=?',
-            (user_id,)
-        ).fetchone()
-
-        if not user:
-            return err('User not found.', 404)
-
-        plan_row = db.execute(
-            'SELECT * FROM plans WHERE id=? AND user_id=?',
-            (plan_id, user_id)
-        ).fetchone()
-
-        if not plan_row:
-            return err('Salary plan not found for this user.', 404)
-
-        plan = plan_dict(plan_row)
-
-        if to_cents(plan['salary'], 'Plan salary') != amount_kobo:
-            return err('Payment amount must match the selected salary plan.')
-
-        reference = 'PS_ADMIN_' + secrets.token_hex(16)
-
-        try:
-            db.execute(
-                '''INSERT INTO payins
-                (user_id, provider_event_id, amount, status,
-                 reference, received_at, plan_id, source)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
-                (
-                    user_id, reference, from_cents(amount_kobo),
-                    'Pending', reference, now_iso(),
-                    plan_id, 'admin'
-                )
-            )
-
-            checkout = paystack_request(
-                'transaction/initialize',
-                {
-                    'email': user['email'],
-                    'amount': amount_kobo,
-                    'currency': 'NGN',
-                    'reference': reference,
-                    'callback_url': (
-                        request.url_root.rstrip('/') +
-                        '/paystack/callback'
-                    )
-                },
-                method='POST'
-            )
-
-            return jsonify({
-                'ok': True,
-                'authorization_url': checkout['authorization_url'],
-                'reference': reference
-            })
-
-        except Exception as exc:
-            db.execute(
-                "UPDATE payins SET status='Failed' WHERE reference=?",
-                (reference,)
-            )
-            app.logger.exception('Admin Paystack initialization failed')
-            return err(f'Paystack error: {str(exc)}', 502)
+# ------------------------------------------------------------------ Paystack
 def verify_paystack_webhook(raw_body):
     secret = os.environ.get('PAYSTACK_SECRET_KEY', '').strip()
     signing_secret = os.environ.get('PAYSTACK_WEBHOOK_SECRET', '').strip()
-
-    # New signing-secret format.
     signature_header = request.headers.get('Paystack-Signature', '')
-
     if signature_header and signing_secret:
         parts = {}
-
         for item in signature_header.split(','):
             if '=' in item:
                 key, value = item.split('=', 1)
                 parts.setdefault(key.strip(), []).append(value.strip())
-
         timestamps = parts.get('t', [])
-
         if timestamps:
             try:
                 timestamp = int(timestamps[0])
-
-                if abs(datetime.now(timezone.utc).timestamp() - timestamp) > 300:
-                    return False
-
-                message = str(timestamp).encode() + b'.' + raw_body
-
-                expected = hmac.new(
-                    signing_secret.encode(),
-                    message,
-                    hashlib.sha512
-                ).hexdigest()
-
+                if abs(datetime.now(timezone.utc).timestamp() - timestamp) > 300: return False
+                expected = hmac.new(signing_secret.encode(), str(timestamp).encode() + b'.' + raw_body, hashlib.sha512).hexdigest()
                 for value in parts.get('v1', []):
-                    if ':' not in value:
-                        continue
-
-                    _, received = value.split(':', 1)
-
-                    if hmac.compare_digest(expected, received):
-                        return True
-
+                    received = value.split(':', 1)[1] if ':' in value else value
+                    if hmac.compare_digest(expected, received): return True
             except (ValueError, TypeError):
                 return False
-
-    # Existing secret-key signature format.
     old_signature = request.headers.get('x-paystack-signature', '')
-
     if secret.startswith('sk_test_') and old_signature:
-        expected = hmac.new(
-            secret.encode(),
-            raw_body,
-            hashlib.sha512
-        ).hexdigest()
-
+        expected = hmac.new(secret.encode(), raw_body, hashlib.sha512).hexdigest()
         return hmac.compare_digest(expected, old_signature)
-
     return False
+
+@app.post('/api/paystack/webhook')
+def paystack_webhook():
+    raw_body=request.get_data(cache=True)
+    if not verify_paystack_webhook(raw_body): return err('Invalid Paystack webhook signature.',401)
+    try: event=json.loads(raw_body.decode('utf-8'))
+    except (ValueError,UnicodeDecodeError): return err('Invalid webhook payload.',400)
+    kind=str(event.get('event') or ''); data=event.get('data') or {}
+    event_id=f"{kind}:{data.get('id') or data.get('reference') or sha256_hex(raw_body)}"
+    db=get_db()
+    try:
+        with db:
+            try: db.execute('INSERT INTO webhook_events(provider,event_id,event_type,received_at) VALUES(?,?,?,?)',('paystack',event_id,kind,now_iso()))
+            except sqlite3.IntegrityError: return jsonify({'ok':True,'duplicate':True})
+            if kind=='charge.success': return jsonify({'ok':True,**handle_charge_success(db,data)})
+            if kind in ('dedicatedaccount.assign.success','dedicatedaccount.assign.failed'): return jsonify({'ok':True,**handle_account_assignment(db,kind,data)})
+            return jsonify({'ok':True,'ignored':True})
+    except DomainError as exc:
+        app.logger.warning('Paystack webhook rejected: %s',exc); return err(str(exc),exc.status)
+    except (providers.ProviderError,sqlite3.OperationalError):
+        # Nothing was saved (the transaction rolled back), so Paystack's retry will be processed.
+        app.logger.exception('Paystack webhook processing failed'); return err('Payment processing failed. Paystack may retry.',503)
+    finally: db.close()
+
+def sha256_hex(raw): return hashlib.sha256(raw).hexdigest()[:32]
+
+def handle_charge_success(db,data):
+    reference=str(data.get('reference') or '').strip()
+    if not reference: raise DomainError('Missing payment reference.')
+    payin=db.execute('SELECT * FROM payins WHERE reference=?',(reference,)).fetchone()
+    if payin:
+        if payin['status']=='Confirmed': return {'duplicate':True}
+        return core.confirm_payin(db,payin,providers.payment_provider().verify_payment(reference))
+    # A bank transfer into a user's dedicated salary account has no pay-in row yet.
+    code=str((data.get('customer') or {}).get('customer_code') or '')
+    account=db.execute("SELECT * FROM collection_accounts WHERE provider_customer_code=? AND provider='paystack'",(code,)).fetchone() if code else None
+    if not account: return {'ignored':True}
+    verified=providers.payment_provider().verify_payment(reference)
+    if verified.get('status')!='success' or verified.get('currency')!='NGN' or str((verified.get('customer') or {}).get('customer_code') or '')!=code:
+        raise DomainError('The payment provider did not confirm this transfer.',409)
+    amount=verified.get('amount')
+    if isinstance(amount,bool) or not isinstance(amount,int) or amount<=0: raise DomainError('Invalid payment amount.')
+    return core.record_confirmed_payin(db,user_id=account['user_id'],provider='paystack',event_id=f"paystack:{verified.get('id') or reference}",reference=reference,amount_kobo=amount,source='transfer')
+
+def handle_account_assignment(db,kind,data):
+    code=str((data.get('customer') or {}).get('customer_code') or '')
+    row=db.execute("SELECT * FROM collection_accounts WHERE provider_customer_code=?",(code,)).fetchone() if code else None
+    if not row: return {'ignored':True}
+    acct=data.get('dedicated_account') or {}
+    result=providers.ProvisionResult('Active' if kind.endswith('success') else 'Failed',code,acct.get('account_number'),acct.get('account_name'),(acct.get('bank') or {}).get('name'),'' if kind.endswith('success') else 'Paystack could not create the account.')
+    core.save_salary_account(db,row['user_id'],'paystack',result)
+    return {'updated':True}
+
+def checkout_amount(p):
+    try: amount=to_cents(p.get('amount'),'Amount',allow_zero=False)
+    except ValueError as exc: raise DomainError(str(exc))
+    if amount<10000 or amount>100000000: raise DomainError('Test payments must be between ₦100 and ₦1,000,000.')
+    return amount
+
+def start_checkout(db,user,amount,source,plan_id=None):
+    payments=providers.payment_provider()
+    reference=('PS_ADMIN_' if source=='admin' else 'PS_')+secrets.token_hex(16)
+    try:
+        url=payments.create_test_checkout(email=user['email'],amount_kobo=amount,reference=reference,callback_url=request.url_root.rstrip('/')+'/paystack/callback',metadata={'paysplit_user_id':user['id'],'source':source})
+    except providers.ProviderError as exc:
+        raise DomainError(f'Paystack error: {exc}',502)
+    db.execute('INSERT INTO payins(user_id,provider,provider_event_id,reference,amount_kobo,status,source,plan_id,received_at) VALUES(?,?,?,?,?,?,?,?,?)',(user['id'],payments.name,reference,reference,amount,'Pending',source,plan_id,now_iso()))
+    return {'ok':True,'authorization_url':url,'reference':reference}
+
+@app.post('/api/paystack/initialize')
+@api_route()
+def paystack_initialize(db,u):
+    amount=checkout_amount(json_body())
+    core.require_verified(db,u['id'],'add money')
+    return jsonify(start_checkout(db,u,amount,'user'))
+
+@app.post('/api/admin/payins/initialize')
+@api_route(admin=True)
+def admin_payin_initialize(db,admin):
+    p=json_body(); amount=checkout_amount(p)
+    try: user_id=int(p.get('user_id'))
+    except (TypeError,ValueError): return err('Choose a user.')
+    user=db.execute('SELECT * FROM users WHERE id=?',(user_id,)).fetchone()
+    if not user: return err('User not found.',404)
+    # FR-30/FR-32: test pay-ins only for verified users who have a salary account.
+    if core.kyc_status(db,user_id)!='Approved': return err('This user has not passed identity verification.',409)
+    account=core.salary_account_row(db,user_id)
+    if not account or account['status']!='Active': return err('This user does not have an active salary account yet.',409)
+    plan_id=None
+    if p.get('plan_id') not in (None,''):
+        try: plan_id=int(p.get('plan_id'))
+        except (TypeError,ValueError): return err('Choose a valid plan.')
+        if not owned_plan(db,plan_id,user_id): return err('Salary plan not found for this user.',404)
+    out=start_checkout(db,user,amount,'admin',plan_id)
+    db.execute('INSERT INTO audit_log(actor_user_id,action,target,detail_json,created_at) VALUES(?,?,?,?,?)',(admin['id'],'admin_test_payin',f'user:{user_id}',json.dumps({'amount_kobo':amount,'reference':out['reference'],'plan_id':plan_id}),now_iso()))
+    return jsonify(out)
+
 @app.get('/api/admin/payins')
-def admin_payin_list():
-    with get_db() as db:
-        admin = current_user(db)
+@api_route(admin=True)
+def admin_payin_list(db,admin):
+    rows=db.execute('''SELECT p.id,p.user_id,p.amount_kobo,p.status,p.reference,p.received_at,p.confirmed_at,p.source,
+        u.name,u.email,p.plan_id,pl.name AS plan_name,t.id AS transaction_id,t.status AS split_status
+        FROM payins p JOIN users u ON u.id=p.user_id LEFT JOIN plans pl ON pl.id=p.plan_id LEFT JOIN transactions t ON t.payin_id=p.id
+        ORDER BY p.id DESC LIMIT 100''').fetchall()
+    return jsonify([{**dict(r),'amount':naira(r['amount_kobo'])} for r in rows])
 
-        if not admin:
-            return err('Authentication required', 401)
-
-        if admin['role'] != 'admin':
-            return err('Admin access required', 403)
-
-        rows = db.execute('''
-            SELECT p.id, p.user_id, p.amount, p.status,
-                   p.reference, p.received_at, p.source,
-                   u.name, u.email, p.plan_id,
-                   pl.name AS plan_name, t.id AS transaction_id
-            FROM payins p
-            JOIN users u ON u.id = p.user_id
-            LEFT JOIN plans pl ON pl.id = p.plan_id
-            LEFT JOIN transactions t ON t.payin_id = p.id
-            ORDER BY p.id DESC
-            LIMIT 100
-        ''').fetchall()
-
-        return jsonify([dict(row) for row in rows])
 @app.post('/api/admin/payins/<int:payin_id>/cancel')
-def admin_cancel_payin(payin_id):
-    with get_db() as db:
-        admin = current_user(db)
+@api_route(admin=True)
+def admin_cancel_payin(db,admin,payin_id):
+    payin=db.execute('SELECT * FROM payins WHERE id=?',(payin_id,)).fetchone()
+    if not payin: return err('Payment not found.',404)
+    if payin['status']!='Pending': return err('Only pending payments can be cancelled.',409)
+    try: result=providers.payment_provider().verify_payment(payin['reference'])
+    except providers.ProviderError: return err('Unable to check the payment with Paystack. Try again later.',502)
+    if result.get('reference')!=payin['reference']: return err('Payment reference mismatch.',400)
+    if result.get('status')=='success': return err('This payment succeeded. It will be recorded when Paystack confirms it.',409)
+    if result.get('status') not in ('failed','abandoned'): return err('Payment is still processing. It cannot be cancelled yet.',409)
+    db.execute("UPDATE payins SET status='Cancelled' WHERE id=? AND status='Pending'",(payin_id,))
+    return jsonify({'ok':True,'status':'Cancelled'})
 
-        if not admin:
-            return err('Authentication required', 401)
-
-        if admin['role'] != 'admin':
-            return err('Admin access required', 403)
-
-        payin = db.execute(
-            'SELECT * FROM payins WHERE id=?',
-            (payin_id,)
-        ).fetchone()
-
-        if not payin:
-            return err('Payment not found.', 404)
-
-        if payin['status'] != 'Pending':
-            return err('Only pending payments can be cancelled.', 409)
-
-        # Verify with Paystack before allowing local cancellation.
-        try:
-            result = paystack_request(
-                f"transaction/verify/{payin['reference']}"
-            )
-        except Exception:
-            app.logger.exception('Payment cancellation verification failed')
-            return err('Unable to verify payment status. Try again later.', 502)
-
-        if result.get('reference') != payin['reference']:
-            return err('Payment reference mismatch.', 400)
-
-        if result.get('status') == 'success':
-            return err(
-                'This payment succeeded. Refresh the payment list to update it.',
-                409
-            )
-
-        if result.get('status') not in ('failed', 'abandoned'):
-            return err(
-                'Payment is still processing. It cannot be cancelled yet.',
-                409
-            )
-
-        db.execute(
-            """UPDATE payins
-               SET status='Cancelled'
-               WHERE id=? AND status='Pending'""",
-            (payin_id,)
-        )
-
-        return jsonify({
-            'ok': True,
-            'status': 'Cancelled'
-        })
 @app.get('/admin/payins')
 def admin_payins_page():
     with get_db() as db:
-        admin = current_user(db)
-        if not admin:
-            return redirect('/admin/login')
-        if admin['role'] != 'admin':
-            return 'Admin access required', 403
+        admin=current_user(db)
+        if not admin: return redirect('/admin/login')
+        if admin['role']!='admin': return 'Admin access required',403
     return render_template('admin_payins.html')
 
-
 @app.get('/api/admin/payins/options')
-def admin_payin_options():
-    with get_db() as db:
-        admin = current_user(db)
-        if not admin:
-            return err('Authentication required', 401)
-        if admin['role'] != 'admin':
-            return err('Admin access required', 403)
-
-        users = db.execute('''
-            SELECT u.id, u.name, u.email,
-                   p.id AS plan_id, p.name AS plan_name, p.salary
-            FROM users u
-            LEFT JOIN plans p ON p.user_id = u.id
-            ORDER BY u.name, p.name
-        ''').fetchall()
-
-        result = {}
-        for row in users:
-            uid = str(row['id'])
-            if uid not in result:
-                result[uid] = {
-                    'id': row['id'],
-                    'name': row['name'],
-                    'email': row['email'],
-                    'plans': []
-                }
-
-            if row['plan_id'] is not None:
-                result[uid]['plans'].append({
-                    'id': row['plan_id'],
-                    'name': row['plan_name'],
-                    'salary': row['salary']
-                })
-
-        return jsonify(list(result.values()))
-    
-@app.post('/api/paystack/webhook')
-def paystack_webhook():
-    raw_body = request.get_data(cache=True)
-
-    if not verify_paystack_webhook(raw_body):
-        return err('Invalid Paystack webhook signature.', 401)
-
-    try:
-        event = json.loads(raw_body.decode('utf-8'))
-    except (ValueError, UnicodeDecodeError):
-        return err('Invalid webhook payload.', 400)
-
-    if event.get('event') != 'charge.success':
-        return jsonify({'ok': True, 'ignored': True})
-
-    data = event.get('data') or {}
-    reference = str(data.get('reference', '')).strip()
-
-    if not reference:
-        return err('Missing payment reference.', 400)
-
-    with get_db() as db:
-        payin = db.execute(
-            'SELECT * FROM payins WHERE reference=?',
-            (reference,)
-        ).fetchone()
-
-        if not payin:
-            return jsonify({'ok': True, 'ignored': True})
-
-        if payin['status'] == 'Confirmed':
-            return jsonify({'ok': True, 'duplicate': True})
-
-        try:
-            verified = paystack_request(
-                f'transaction/verify/{reference}',
-                method='GET'
-            )
-
-            result = process_confirmed_payin(
-                db, payin, verified
-            )
-
-            return jsonify({
-                'ok': True,
-                **result
-            })
-
-        except ValueError as exc:
-            app.logger.warning('Paystack webhook rejected: %s', exc)
-            return err(str(exc), 400)
-
-        except Exception:
-            app.logger.exception('Paystack webhook processing failed')
-            return err('Payment processing failed. Paystack may retry.', 500)
-
-
-@app.post('/api/paystack/initialize')
-def paystack_initialize():
-    p = request.get_json(silent=True) or {}
-
-    try:
-        amount_kobo = to_cents(p.get('amount'), 'Amount', allow_zero=False)
-    except ValueError as exc:
-        return err(str(exc))
-
-    if amount_kobo < 10000:
-        return err('Minimum funding amount is ₦100.')
-
-    if amount_kobo > 100000000:
-        return err('Maximum test funding amount is ₦1,000,000.')
-
-    with get_db() as db:
-        u = current_user(db)
-
-        if not u:
-            return err('Authentication required', 401)
-
-        reference = 'PS_' + secrets.token_hex(16)
-
-        try:
-            db.execute(
-                '''INSERT INTO payins
-                (user_id, provider_event_id, amount, status, reference, received_at)
-                VALUES (?, ?, ?, ?, ?, ?)''',
-                (
-                    u['id'],
-                    reference,
-                    from_cents(amount_kobo),
-                    'Pending',
-                    reference,
-                    now_iso(),
-                )
-            )
-
-            checkout = paystack_request(
-                'transaction/initialize',
-                {
-                    'email': u['email'],
-                    'amount': amount_kobo,
-                    'currency': 'NGN',
-                    'reference': reference,
-                    'callback_url': request.url_root.rstrip('/') + '/paystack/callback',
-                },
-                method='POST',
-            )
-
-            return jsonify({
-                'ok': True,
-                'authorization_url': checkout['authorization_url'],
-                'reference': reference,
-            })
-
-        except Exception as exc:
-            db.execute(
-                "UPDATE payins SET status='Failed' WHERE reference=?",
-                (reference,)
-            )
-            app.logger.exception('Paystack initialization failed')
-            return err('Unable to start payment. Please try again.', 502)
+@api_route(admin=True)
+def admin_payin_options(db,admin):
+    rows=db.execute('''SELECT u.id,u.name,u.email,COALESCE(k.status,'Not started') AS kyc_status,c.status AS account_status,
+        p.id AS plan_id,p.name AS plan_name,p.salary_kobo
+        FROM users u LEFT JOIN kyc_profiles k ON k.user_id=u.id LEFT JOIN collection_accounts c ON c.user_id=u.id
+        LEFT JOIN plans p ON p.user_id=u.id ORDER BY u.name,p.name''').fetchall()
+    result={}
+    for row in rows:
+        entry=result.setdefault(row['id'],{'id':row['id'],'name':row['name'],'email':row['email'],'kyc_status':row['kyc_status'],
+            'account_status':row['account_status'] or 'Not created','eligible':row['kyc_status']=='Approved' and row['account_status']=='Active','plans':[]})
+        if row['plan_id'] is not None: entry['plans'].append({'id':row['plan_id'],'name':row['plan_name'],'salary':naira(row['salary_kobo'])})
+    return jsonify(list(result.values()))
 
 @app.get('/paystack/callback')
 def paystack_callback():
-    reference = str(request.args.get('reference', '')).strip()
+    reference=str(request.args.get('reference','')).strip()
+    if not reference: return 'Missing payment reference.',400
+    db=get_db()
+    try:
+        with db:
+            payin=db.execute('SELECT * FROM payins WHERE reference=?',(reference,)).fetchone()
+            if not payin: return 'Payment reference not found.',404
+            done='/admin/payins?payment=' if payin['source']=='admin' else '/dashboard?paystack='
+            if payin['status']=='Confirmed': return redirect(done+'success')
+            if payin['status']!='Pending': return 'This payment is not pending verification.',400
+            try: result=providers.payment_provider().verify_payment(reference)
+            except providers.ProviderError:
+                app.logger.exception('Paystack verification failed'); return 'Unable to verify payment. Please try again later.',502
+            if result.get('reference')!=reference: return 'Payment reference does not match.',400
+            if result.get('status')!='success':
+                if str(result.get('status','')).lower() in ('failed','abandoned'):
+                    db.execute("UPDATE payins SET status='Failed' WHERE id=? AND status='Pending'",(payin['id'],))
+                return redirect(done+'failed')
+            core.confirm_payin(db,payin,result)
+            return redirect(done+'success')
+    except DomainError as exc: return str(exc),exc.status
+    finally: db.close()
 
-    if not reference:
-        return 'Missing payment reference.', 400
-
-    with get_db() as db:
-        payin = db.execute(
-            'SELECT * FROM payins WHERE reference=?',
-            (reference,)
-        ).fetchone()
-
-        if not payin:
-            return 'Payment reference not found.', 404
-
-        if payin['status'] == 'Confirmed':
-            if payin['source'] == 'admin':
-                return redirect('/admin/payins?payment=success')
-            return redirect('/?paystack=success')
-
-        if payin['status'] != 'Pending':
-            return 'This payment is not pending verification.', 400
-
-        try:
-            result = paystack_request(
-                f'transaction/verify/{reference}'
-            )
-        except Exception:
-            app.logger.exception('Paystack verification failed')
-            return 'Unable to verify payment. Please try again later.', 502
-
-        if result.get('reference') != reference:
-            return 'Payment reference does not match.', 400
-
-        if result.get('status') != 'success':
-            payment_status = result.get('status', '').lower()
-
-            if payment_status in ('failed', 'abandoned'):
-                db.execute(
-                    "UPDATE payins SET status='Failed' WHERE reference=? AND status='Pending'",
-                    (reference,)
-                )
-
-            if payin['source'] == 'admin':
-             return redirect('/admin/payins?payment=failed')
-            return redirect('/?paystack=failed')
-        
-        try:
-            outcome = process_confirmed_payin(db, payin, result)
-        except ValueError as exc:
-            return str(exc), 400
-        except Exception:
-            app.logger.exception('Paystack callback processing failed')
-            return 'Payment processing failed. Please contact support.', 500
-
-        if payin['source'] == 'admin':
-            return redirect('/admin/payins?payment=success')
-        return redirect('/?paystack=success')
-
-        if result.get('amount') != expected_amount:
-            return 'Payment amount does not match. No funds have been credited.', 400
-
-        if result.get('currency') != 'NGN':
-            return 'Payment currency does not match.', 400
-
-        customer = result.get('customer') or {}
-
-        if customer.get('email', '').lower() != db.execute(
-            'SELECT email FROM users WHERE id=?',
-            (payin['user_id'],)
-        ).fetchone()['email'].lower():
-            return 'Payment customer does not match.', 400
-
-        updated = db.execute(
-            """UPDATE payins
-            SET status='Confirmed'
-            WHERE reference=? AND status='Pending'""",
-            (reference,)
-        )
-
-        if updated.rowcount == 1:
-            notify(
-                db,
-                payin['user_id'],
-                'payin',
-                'Payment received',
-                f'Your Paystack payment of ₦{from_cents(expected_amount):,.2f} was verified successfully.'
-            )
-
-        return redirect('/?paystack=success')
-
-@app.get('/api/kyc')
-def kyc():
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        r=db.execute('SELECT * FROM kyc_profiles WHERE user_id=?',(u['id'],)).fetchone(); return jsonify(dict(r) if r else {'status':'Not started'})
-@app.post('/api/kyc/start')
-def kyc_start():
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        ts=now_iso(); ref=secrets.token_hex(8); db.execute("INSERT INTO kyc_profiles(user_id,status,provider,reference,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET status='In progress',provider='simulation',reference=excluded.reference,updated_at=excluded.updated_at",(u['id'],'In progress','simulation',ref,ts)); notify(db,u['id'],'kyc','Verification started','Your identity verification is in progress.'); return jsonify({'status':'In progress','reference':ref})
-@app.get('/api/collection-account')
-def collection_account():
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        r=db.execute('SELECT * FROM collection_accounts WHERE user_id=?',(u['id'],)).fetchone()
-        if not r:
-            db.execute('INSERT INTO collection_accounts(user_id,account_number,account_name,created_at) VALUES(?,?,?,?)',(u['id'],'99'+str(1000000000+u['id']),u['name'],now_iso())); r=db.execute('SELECT * FROM collection_accounts WHERE user_id=?',(u['id'],)).fetchone()
-        return jsonify(dict(r))
 @app.post('/api/payins/webhook')
 def payin_webhook():
-    if os.environ.get('PAYSplit_ALLOW_SIMULATION_WEBHOOK','0')!='1':return err('Simulation pay-in intake is disabled. Enable it only in a private local test environment.',503)
-    p=request.get_json(silent=True) or {}; event=str(p.get('event_id') or p.get('reference') or secrets.token_hex(8)); email=str(p.get('email','')).lower()
-    with get_db() as db:
-        u=db.execute('SELECT * FROM users WHERE email=?',(email,)).fetchone()
-        if not u:return err('User not found',404)
-        try: amount=from_cents(to_cents(p.get('amount'),'Amount',allow_zero=False))
-        except ValueError as ex:return err(str(ex))
-        try: db.execute('INSERT INTO payins(user_id,provider_event_id,amount,status,reference,received_at) VALUES(?,?,?,?,?,?)',(u['id'],event,amount,'Confirmed',str(p.get('reference') or event),now_iso()))
-        except sqlite3.IntegrityError:return jsonify({'ok':True,'duplicate':True})
-        notify(db,u['id'],'payin','Salary received',f'A confirmed pay-in of ₦{amount:,.2f} was received.'); return jsonify({'ok':True,'status':'Confirmed'}),201
+    """Local-only stand-in for a bank transfer into the salary account. Off unless explicitly enabled."""
+    if os.environ.get('PAYSplit_ALLOW_SIMULATION_WEBHOOK','0')!='1': return err('Simulation pay-in intake is disabled. Enable it only in a private local test environment.',503)
+    p=request.get_json(silent=True) or {}; email=str(p.get('email','')).strip().lower()
+    db=get_db()
+    try:
+        with db:
+            u=db.execute('SELECT * FROM users WHERE email=?',(email,)).fetchone()
+            if not u: return err('User not found',404)
+            try: amount=to_cents(p.get('amount'),'Amount',allow_zero=False)
+            except ValueError as ex: return err(str(ex))
+            event=str(p.get('event_id') or p.get('reference') or secrets.token_hex(8))[:100]
+            result=core.record_confirmed_payin(db,user_id=u['id'],provider='simulation',event_id=f'simulation:{event}',reference=f'SIM_{event}',amount_kobo=amount,source='simulation')
+            if result.get('duplicate'): return jsonify({'ok':True,'duplicate':True})
+            return jsonify({'ok':True,'status':'Confirmed',**result}),201
+    except DomainError as exc: return err(str(exc),exc.status)
+    finally: db.close()
+
+# ------------------------------------------------------------------ wallets, notifications, receipts, statements
+def wallet_view(db,uid,r):
+    bal=ledger.balance(db,ledger.pot_account(uid,r['name']))
+    return {'id':r['id'],'name':r['name'],'category':r['category'],'target':naira(r['target_kobo']) if r['target_kobo'] else None,'target_kobo':r['target_kobo'],'balance':naira(bal),'balance_kobo':bal,'account_number':None,'created_at':r['created_at']}
+
 @app.get('/api/wallets')
-def wallet_list():
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        rows=db.execute('SELECT * FROM wallets WHERE user_id=? ORDER BY created_at',(u['id'],)).fetchall()
-        return jsonify([{**dict(r),'account_number':f"88{int(r['id']):08d}"} for r in rows])
+@api_route()
+def wallet_list(db,u): return jsonify([wallet_view(db,u['id'],r) for r in db.execute('SELECT * FROM wallets WHERE user_id=? ORDER BY created_at',(u['id'],)).fetchall()])
+
 @app.post('/api/wallets')
-def wallet_create():
-    p=request.get_json(silent=True) or {}; category=str(p.get('category') or 'Other'); allowed={'Savings','Emergency','Rent','Bills','Education','Travel','Investment','Other'}
-    if category not in allowed:return err('Choose a valid wallet category')
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        wid=db.execute('INSERT INTO wallets(user_id,name,category,target,created_at) VALUES(?,?,?,?,?)',(u['id'],str(p.get('name') or category),category,p.get('target'),now_iso())).lastrowid
-        row=db.execute('SELECT * FROM wallets WHERE id=?',(wid,)).fetchone()
-        return jsonify({**dict(row),'account_number':f'{88*10**8+int(wid):010d}'}),201
+@api_route()
+def wallet_create(db,u):
+    p=json_body(); category=str(p.get('category') or 'Other')
+    if category not in {'Savings','Emergency','Rent','Bills','Education','Travel','Investment','Other'}: return err('Choose a valid wallet category')
+    name=str(p.get('name') or category).strip()[:80] or category
+    target=None
+    if p.get('target') not in (None,''):
+        try: target=to_cents(p.get('target'),'Target',allow_zero=False)
+        except ValueError as exc: return err(str(exc))
+    wid=db.execute('INSERT INTO wallets(user_id,name,category,target_kobo,created_at) VALUES(?,?,?,?,?)',(u['id'],name,category,target,now_iso())).lastrowid
+    return jsonify(wallet_view(db,u['id'],db.execute('SELECT * FROM wallets WHERE id=?',(wid,)).fetchone())),201
+
 @app.get('/api/notifications')
-def notification_list():
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        return jsonify([dict(r) for r in db.execute('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC',(u['id'],)).fetchall()])
+@api_route()
+def notification_list(db,u): return jsonify([dict(r) for r in db.execute('SELECT id,kind,title,body,read_at,created_at FROM notifications WHERE user_id=? ORDER BY created_at DESC, id DESC',(u['id'],)).fetchall()])
+
 @app.post('/api/notifications/<int:nid>/read')
-def notification_read(nid):
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        db.execute('UPDATE notifications SET read_at=? WHERE id=? AND user_id=?',(now_iso(),nid,u['id'])); return jsonify({'ok':True})
+@api_route()
+def notification_read(db,u,nid):
+    db.execute('UPDATE notifications SET read_at=? WHERE id=? AND user_id=?',(now_iso(),nid,u['id'])); return jsonify({'ok':True})
+
 @app.get('/api/receipts/<int:tid>')
-def receipt(tid):
-    with get_db() as db:
-        u=current_user(db); r=db.execute('SELECT r.*,t.plan_name,t.total_allocated,t.remaining_balance,t.status,t.executed_at FROM receipts r JOIN transactions t ON t.id=r.transaction_id WHERE r.transaction_id=? AND r.user_id=?',(tid,u['id'] if u else -1)).fetchone() if u else None
-        if not u:return err('Authentication required',401)
-        if not r:return err('Receipt not found',404)
-        return jsonify(dict(r))
+@api_route()
+def receipt(db,u,tid):
+    r=db.execute('SELECT r.receipt_number,r.created_at,t.* FROM receipts r JOIN transactions t ON t.id=r.transaction_id WHERE r.transaction_id=? AND r.user_id=?',(tid,u['id'])).fetchone()
+    if not r: return err('Receipt not found',404)
+    return jsonify({'receipt_number':r['receipt_number'],'issued_at':r['created_at'],**core.transaction_view(r)})
+
 @app.get('/api/statements')
-def statements():
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        return jsonify([dict(r) for r in db.execute("SELECT substr(executed_at,1,7) month,COUNT(*) executions,SUM(total_allocated) total_allocated,SUM(remaining_balance) remaining FROM transactions WHERE user_id=? GROUP BY month ORDER BY month DESC",(u['id'],)).fetchall()])
+@api_route()
+def statements(db,u):
+    rows=db.execute("SELECT substr(executed_at,1,7) month,COUNT(*) executions,SUM(total_allocated_kobo) allocated,SUM(remaining_kobo) remaining FROM transactions WHERE user_id=? AND payin_id IS NOT NULL GROUP BY month ORDER BY month DESC",(u['id'],)).fetchall()
+    return jsonify([{'month':r['month'],'executions':r['executions'],'total_allocated':naira(r['allocated']),'total_allocated_kobo':r['allocated'],'remaining':naira(r['remaining']),'remaining_kobo':r['remaining']} for r in rows])
+
+@app.get('/api/statements.csv')
+@api_route()
+def statement_csv(db,u):
+    """Every ledger movement on the user's accounts (FR-22). ?month=YYYY-MM narrows it to one month."""
+    month=str(request.args.get('month','')).strip()
+    if month and not (len(month)==7 and month[4]=='-' and month[:4].isdigit() and month[5:].isdigit()): return err('Use month=YYYY-MM.')
+    rows=db.execute('''SELECT j.created_at,j.reference,j.kind,j.description,p.account_code,p.direction,p.amount_kobo
+        FROM ledger_postings p JOIN ledger_journals j ON j.id=p.journal_id
+        WHERE p.account_code LIKE ? AND (?='' OR substr(j.created_at,1,7)=?) ORDER BY j.id,p.id''',(f"user:{u['id']}:%",month,month)).fetchall()
+    out=io.StringIO(); w=csv.writer(out)
+    w.writerow(['Date','Reference','Type','Account','Money in (NGN)','Money out (NGN)','Description'])
+    for r in rows:
+        money_in=r['amount_kobo'] if r['direction']=='credit' else 0; money_out=r['amount_kobo'] if r['direction']=='debit' else 0
+        w.writerow([r['created_at'][:19].replace('T',' '),r['reference'],r['kind'],core.account_label(r['account_code']),core.naira_text(money_in) if money_in else '',core.naira_text(money_out) if money_out else '',safe_csv(r['description'])])
+    name=f"paysplit-statement-{month or 'all'}.csv"
+    return Response(out.getvalue(),mimetype='text/csv',headers={'Content-Disposition':f'attachment; filename="{name}"'})
+
+def safe_csv(text):
+    # Stop spreadsheet apps from treating a description as a formula.
+    text=str(text or '')
+    return "'"+text if text[:1] in ('=','+','-','@') else text
+
+# ------------------------------------------------------------------ admin
 @app.get('/api/admin/overview')
-def admin_overview():
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        if u['role']!='admin':return err('Admin access required',403)
-        return jsonify({'users':db.execute('SELECT COUNT(*) c FROM users').fetchone()['c'],'plans':db.execute('SELECT COUNT(*) c FROM plans').fetchone()['c'],'transactions':db.execute('SELECT COUNT(*) c FROM transactions').fetchone()['c'],'pending_kyc':db.execute("SELECT COUNT(*) c FROM kyc_profiles WHERE status IN ('In progress','Pending review','Action required','Re-verification required')").fetchone()['c']})
+@api_route(admin=True)
+def admin_overview(db,u):
+    count=lambda sql: db.execute(sql).fetchone()[0]
+    return jsonify({'users':count('SELECT COUNT(*) FROM users'),'plans':count('SELECT COUNT(*) FROM plans'),'transactions':count('SELECT COUNT(*) FROM transactions'),
+        'pending_kyc':count("SELECT COUNT(*) FROM kyc_profiles WHERE status IN ('In progress','Pending review','Action required','Re-verification required')"),
+        'ledger_balanced':ledger.trial_balance(db)==0})
 
 @app.get('/api/admin/users')
-def admin_users():
+@api_route(admin=True)
+def admin_users(db,u):
     q=str(request.args.get('q','')).strip()[:100]
-    with get_db() as db:
-        u=current_user(db)
-        if not u:return err('Authentication required',401)
-        if u['role']!='admin':return err('Admin access required',403)
-        rows=db.execute('''SELECT u.id,u.name,u.email,u.role,u.email_verified,u.created_at,
-            COALESCE(k.status,'Not started') AS kyc_status,
-            (SELECT COUNT(*) FROM wallets w WHERE w.user_id=u.id) AS wallet_count,
-            (SELECT COUNT(*) FROM transactions t WHERE t.user_id=u.id) AS transaction_count
-            FROM users u LEFT JOIN kyc_profiles k ON k.user_id=u.id
-            WHERE (?='' OR lower(u.name) LIKE lower(?) OR lower(u.email) LIKE lower(?))
-            ORDER BY u.created_at DESC LIMIT 200''',(q,f'%{q}%',f'%{q}%')).fetchall()
-        return jsonify([dict(r) for r in rows])
+    rows=db.execute('''SELECT u.id,u.name,u.email,u.role,u.email_verified,u.created_at,
+        COALESCE(k.status,'Not started') AS kyc_status,
+        (SELECT COUNT(*) FROM wallets w WHERE w.user_id=u.id) AS wallet_count,
+        (SELECT COUNT(*) FROM transactions t WHERE t.user_id=u.id) AS transaction_count
+        FROM users u LEFT JOIN kyc_profiles k ON k.user_id=u.id
+        WHERE (?='' OR lower(u.name) LIKE lower(?) OR lower(u.email) LIKE lower(?))
+        ORDER BY u.created_at DESC LIMIT 200''',(q,f'%{q}%',f'%{q}%')).fetchall()
+    return jsonify([dict(r) for r in rows])
 
 @app.get('/api/admin/users/<int:user_id>')
-def admin_user_detail(user_id):
-    with get_db() as db:
-        actor=current_user(db)
-        if not actor:return err('Authentication required',401)
-        if actor['role']!='admin':return err('Admin access required',403)
-        target=db.execute('SELECT id,name,email,role,email_verified,created_at,phone FROM users WHERE id=?',(user_id,)).fetchone()
-        if not target:return err('User not found',404)
-        kyc_row=db.execute('SELECT status,provider,updated_at FROM kyc_profiles WHERE user_id=?',(user_id,)).fetchone()
-        accounts=[dict(r) for r in db.execute('SELECT id,category,name,target,balance,created_at FROM wallets WHERE user_id=? ORDER BY created_at DESC',(user_id,)).fetchall()]
-        txs=[dict(r) for r in db.execute('SELECT id,plan_name,total_allocated,remaining_balance,status,executed_at FROM transactions WHERE user_id=? ORDER BY executed_at DESC LIMIT 20',(user_id,)).fetchall()]
-        plans=db.execute('SELECT beneficiaries_json FROM plans WHERE user_id=?',(user_id,)).fetchall()
-        beneficiary_count=sum(len(json.loads(r['beneficiaries_json'])) for r in plans)
-        return jsonify({'user':dict(target),'kyc':dict(kyc_row) if kyc_row else {'status':'Not started'},'wallets':accounts,'transactions':txs,'beneficiary_count':beneficiary_count,'plan_count':len(plans)})
+@api_route(admin=True)
+def admin_user_detail(db,actor,user_id):
+    target=db.execute('SELECT id,name,email,role,email_verified,created_at,phone FROM users WHERE id=?',(user_id,)).fetchone()
+    if not target: return err('User not found',404)
+    kyc_row=db.execute('SELECT status,provider,id_type,id_last4,updated_at FROM kyc_profiles WHERE user_id=?',(user_id,)).fetchone()
+    accounts=[wallet_view(db,user_id,r) for r in db.execute('SELECT * FROM wallets WHERE user_id=? ORDER BY created_at DESC',(user_id,)).fetchall()]
+    txs=[core.transaction_view(r) for r in db.execute('SELECT * FROM transactions WHERE user_id=? ORDER BY executed_at DESC LIMIT 20',(user_id,)).fetchall()]
+    plans=db.execute('SELECT beneficiaries_json FROM plans WHERE user_id=?',(user_id,)).fetchall()
+    beneficiary_count=sum(len(json.loads(r['beneficiaries_json'])) for r in plans)
+    return jsonify({'user':dict(target),'kyc':dict(kyc_row) if kyc_row else {'status':'Not started'},'salary_account':salary_account_view(core.salary_account_row(db,user_id)),
+        'balances':core.balances_view(db,user_id),'wallets':accounts,'transactions':txs,'beneficiary_count':beneficiary_count,'plan_count':len(plans)})
 
 init_db()
 if __name__=='__main__': app.run(host='0.0.0.0',port=int(os.environ.get('PORT','3000')),debug=False)

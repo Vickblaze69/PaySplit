@@ -35,4 +35,10 @@
 /* Demo account details */
 .receive-account-card{display:flex;justify-content:space-between;align-items:center;gap:20px;margin:0 0 14px;background:linear-gradient(110deg,#f3faff,#fff);border-color:#d9eaf3}.receive-account-card h3{margin:5px 0 4px;font-size:16px}.receive-account-card p{margin:0 0 7px;color:var(--muted);font-size:11px;max-width:560px}.receive-account-card>div>small{font-size:10px;color:var(--muted)}.account-number-block{min-width:220px;text-align:right}.account-number-block>span{display:block;color:var(--muted);font-size:9px;letter-spacing:.08em}.account-number-block>strong{display:block;margin:5px 0;font-size:21px;letter-spacing:.04em}.account-number-block button{font-size:10px}.beneficiary-row{grid-template-columns:1.1fr 1fr 1.15fr 120px 34px}.beneficiary-table-head,.beneficiary-table-row{grid-template-columns:1.1fr 1.5fr .7fr .7fr}.account-meta{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.03em}.form-hint{margin:8px 0;color:var(--muted);font-size:10px;line-height:1.5}@media(max-width:650px){.receive-account-card{align-items:flex-start;flex-direction:column;gap:10px}.account-number-block{text-align:left}.account-number-block>strong{font-size:18px}.beneficiary-row{grid-template-columns:1fr 1fr}.beneficiary-table-head,.beneficiary-table-row{grid-template-columns:1fr 1fr;gap:8px}.beneficiary-table-head span:nth-child(4),.beneficiary-table-row>span:last-child{display:none}}
 
-.beneficiary-table-row>span:nth-child(2)>strong,.beneficiary-table-row .account-meta{display:block}.beneficiary-table-row .account-meta{margin-top:4px;color:var(--muted);font-size:10px}.beneficiary-table-head span:nth-child(2)::after{content:" (DEMO DETAILS)";font-size:7px;color:#a0aab0}
+.beneficiary-table-row>span:nth-child(2)>strong,.beneficiary-table-row .account-meta{display:block}.beneficiary-table-row .account-meta{margin-top:4px;color:var(--muted);font-size:10px}
+
+/* Priority column, skipped rules and the two-step identity check */
+.beneficiary-row{grid-template-columns:1.1fr 70px 1fr 1.15fr 110px 34px}
+.rule-skipped{opacity:.65}.rule-skipped>strong{color:var(--red)}
+.kyc-form{margin-top:6px}
+@media(max-width:650px){.beneficiary-row{grid-template-columns:1fr 1fr}}

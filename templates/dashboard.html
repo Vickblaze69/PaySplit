@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/dashboard.css?v=20261212-accounts">
+  <link rel="stylesheet" href="/static/dashboard.css?v=20261214-split">
 </head>
 <body data-auth-intent="{{ auth_intent|default('') }}">
   <section id="authView" class="auth-view hidden" aria-labelledby="authTitle">
@@ -33,7 +33,7 @@
         </div>
       </form>
       <button class="text-btn auth-switch" id="authSwitch" type="button">Create an account</button>
-      <p class="auth-note">PaySplit preview. Salary routing and transfers are simulated.</p>
+      <p class="auth-note">PaySplit test environment. Payments use Paystack Test Mode; no real money moves.</p>
       <p class="auth-note"><a href="/admin/login">Administrator sign in</a></p>
     </div>
   </section>
@@ -77,8 +77,8 @@
       </header>
 
       <div class="demo-banner" role="note">
-        <strong>Preview environment</strong>
-        <span>Paystack Test Mode is available for checkout. Salary splitting and wallet transfers remain simulations.</span>
+        <strong>Test environment</strong>
+        <span>Payments run in Paystack Test Mode. Splits run only on salary that has actually been confirmed, and only after identity verification. Beneficiary payouts are recorded as awaiting payout; no bank transfer is sent yet.</span>
       </div>
 
       <section id="setupSection" class="setup-section hidden" aria-labelledby="setupTitle">
@@ -111,7 +111,7 @@
           <article class="summary-card"><span>Salary account balance</span><strong id="salaryBalanceMini">₦0</strong><small>Expected salary plan amount</small></article>
           <article class="summary-card"><span>Split allocation</span><strong id="allocationMini">₦0</strong><small><b id="miniCoverage">0%</b> of monthly salary</small></article>
           <article class="summary-card"><span>Total in wallets</span><strong id="walletSummaryDashboard">₦0</strong><small>Across saved destinations</small></article>
-          <article class="summary-card"><span>Expected next split run</span><strong id="nextSplitDate">—</strong><small>Preview only · not scheduled</small></article>
+          <article class="summary-card"><span>Expected next split run</span><strong id="nextSplitDate">—</strong><small>Runs when your salary arrives</small></article>
         </div>
 
         <div class="dashboard-grid">
@@ -136,17 +136,17 @@
           <section class="panel plan-panel">
             <div class="panel-head"><div><span class="eyebrow">YOUR RULES</span><h3>Allocation plan</h3></div><button class="icon-btn" id="quickEditBtn" aria-label="Edit allocation plan">✎</button></div>
             <div id="rulesList" class="rules-list"></div>
-            <div class="balance-row"><span>Remaining after preview</span><strong id="remainingStat">₦0</strong></div>
-            <button class="execute-btn" id="executeBtn">Simulate cycle <span>↗</span></button>
+            <div class="balance-row"><span>Left in salary account</span><strong id="remainingStat">₦0</strong></div>
+            <button class="execute-btn" id="executeBtn">Run now <span>↗</span></button>
           </section>
         </div>
 
-        <section class="panel activity-panel"><div class="panel-head"><div><span class="eyebrow">RECENT ACTIVITY</span><h3>Latest preview activity</h3></div><button class="text-btn" data-view="history">See all history →</button></div><div id="activityList" class="activity-list"></div></section>
+        <section class="panel activity-panel"><div class="panel-head"><div><span class="eyebrow">RECENT ACTIVITY</span><h3>Latest split runs</h3></div><button class="text-btn" data-view="history">See all history →</button></div><div id="activityList" class="activity-list"></div></section>
       </section>
 
       <section id="historyView" class="view hidden">
-        <div class="page-heading"><div><span class="eyebrow">AUDIT TRAIL</span><h2>Transaction history</h2><p>A record of simulated pay-cycle previews. No real money is moved.</p></div><button class="primary-btn" id="historyNewBtn">＋ Create plan</button></div>
-        <div class="panel history-panel"><div class="filter-row"><span id="historySummary">0 executions</span><select id="historyFilter" aria-label="Filter transaction history"><option value="all">All status</option><option value="Simulated">Simulated</option></select></div><div id="fullHistoryList"></div></div>
+        <div class="page-heading"><div><span class="eyebrow">AUDIT TRAIL</span><h2>Transaction history</h2><p>Every split run, with what each rule received or why it was skipped.</p></div><button class="primary-btn" id="historyNewBtn">＋ Create plan</button></div>
+        <div class="panel history-panel"><div class="filter-row"><span id="historySummary">0 executions</span><a class="text-btn" href="/api/statements.csv" download>Download CSV statement</a><select id="historyFilter" aria-label="Filter transaction history"><option value="all">All status</option><option value="Successful">Successful</option><option value="Partially Completed">Partially Completed</option><option value="Failed">Failed</option><option value="Simulated">Simulated (old)</option></select></div><div id="fullHistoryList"></div></div>
       </section>
 
       <section id="walletsView" class="view hidden">
@@ -168,9 +168,9 @@
 
         <article class="panel receive-account-card">
           <div>
-            <span class="eyebrow">SALARY COLLECTION · DEMO ONLY</span>
+            <span class="eyebrow">SALARY ACCOUNT · PAYSTACK TEST MODE</span>
             <h3>Your PaySplit receiving account</h3>
-            <p>Use this sample account to preview where salary deposits would be directed. It is not a live bank account.</p>
+            <p id="collectionAccountHint">Verify your identity to get a dedicated account number for your salary.</p>
             <small id="collectionAccountName">Loading account name…</small>
           </div>
           <div class="account-number-block">
@@ -203,9 +203,9 @@
       </section>
 
       <section id="rulesView" class="view hidden">
-        <div class="page-heading"><div><span class="eyebrow">AUTOMATED ALLOCATION</span><h2>Split rules</h2><p>Review how your salary is divided whenever a pay cycle is previewed.</p></div><button class="primary-btn" id="rulesEditBtn" type="button">Edit rules</button></div>
+        <div class="page-heading"><div><span class="eyebrow">AUTOMATED ALLOCATION</span><h2>Split rules</h2><p>Rules run in priority order (1 first). A rule is paid in full or skipped; whatever is left stays in your salary account.</p></div><button class="primary-btn" id="rulesEditBtn" type="button">Edit rules</button></div>
         <div class="panel"><div class="panel-head"><div><span class="eyebrow">ACTIVE SALARY PLAN</span><h3 id="rulesPlanName">Your allocation</h3></div><span class="cycle-pill" id="rulesFrequency">Monthly</span></div><div id="splitRulesList" class="rules-list"></div><div class="balance-row"><span>Unallocated balance</span><strong id="rulesRemaining">₦0</strong></div></div>
-        <p class="preview-note">These are preview rules. PaySplit does not currently move real salary funds or make live transfers.</p>
+        <p class="preview-note">Percentages are taken from the salary that actually arrived. Beneficiary amounts wait as "awaiting payout" until bank transfers are connected.</p>
       </section>
     </main>
   </div>
@@ -217,9 +217,9 @@
       <label>Plan name<input id="planName" placeholder="My monthly flow" required></label>
       <div class="form-grid"><label>Monthly salary<input id="salary" type="number" min="1" step="0.01" placeholder="600000" required></label><label>Pay cycle<select id="frequency"><option>Monthly</option><option>Biweekly</option><option>Weekly</option></select></label></div>
       <div class="form-grid"><label>Main destination<input id="destinationName" placeholder="Everyday account" required></label><label>Destination %<input id="destinationPercentage" type="number" min="0" max="100" step="0.1" placeholder="15"></label></div>
-      <label>Savings<input id="savings" type="number" min="0" step="0.01" placeholder="200000"></label>
+      <div class="form-grid"><label>Savings<input id="savings" type="number" min="0" step="0.01" placeholder="200000"></label><label>Savings priority<input id="savingsPriority" type="number" min="1" max="10" step="1" placeholder="1"></label></div><label>Destination priority<input id="destinationPriority" type="number" min="1" max="10" step="1" placeholder="2"></label>
       <div class="beneficiary-heading"><span>Beneficiaries</span><button type="button" class="text-btn" id="addBeneficiary">＋ Add person</button></div>
-      <p class="form-hint">Enter demo recipient bank details. Account numbers shown in this preview are fictional and are never used for transfers.</p>
+      <p class="form-hint">Priority 1 runs first, 10 runs last; equal priorities run in the order they were added. Use test account numbers only.</p>
       <div id="beneficiaryFields"></div>
       <div id="formError" class="form-error" role="alert"></div>
       <button class="primary-btn full-btn" type="submit">Save allocation plan <span>→</span></button>
@@ -227,9 +227,9 @@
   </dialog>
 
   <dialog id="previewDialog">
-    <div class="dialog-head"><div><span class="eyebrow mint">PREVIEW PAY CYCLE</span><h2>Review the simulation.</h2></div><button type="button" class="close-btn" id="closePreview" aria-label="Close preview">×</button></div>
+    <div class="dialog-head"><div><span class="eyebrow mint">RUN NOW</span><h2>Review the split.</h2></div><button type="button" class="close-btn" id="closePreview" aria-label="Close preview">×</button></div>
     <div id="previewContent"></div>
-    <div class="preview-actions"><button class="ghost-btn" id="cancelPreview" type="button">Not yet</button><button class="execute-btn" id="confirmExecute" type="button">Confirm simulation <span>↗</span></button></div>
+    <div class="preview-actions"><button class="ghost-btn" id="cancelPreview" type="button">Not yet</button><button class="execute-btn" id="confirmExecute" type="button">Confirm split <span>↗</span></button></div>
   </dialog>
 
   <dialog id="walletDialog">
@@ -245,11 +245,16 @@
 
   <dialog id="kycDialog">
     <div class="dialog-head"><div><span class="eyebrow">ACCOUNT VERIFICATION</span><h2>Complete KYC</h2></div><button type="button" class="close-btn" id="closeKyc" aria-label="Close">×</button></div>
-    <p class="kyc-copy">Verify your identity to complete onboarding. This preview records a simulated verification request only; it does not collect documents or connect to a provider.</p>
+    <p class="kyc-copy">Splits and your salary account unlock once your identity is approved. Step 1 checks your NIN or BVN; step 2 matches a live selfie to that record. PaySplit keeps only the type of ID and its last 4 digits.</p>
     <div class="kyc-status-card"><span>Verification status</span><strong id="kycStatus">Not started</strong></div>
-    <div class="preview-actions"><button class="ghost-btn" id="cancelKyc" type="button">Not now</button><button class="primary-btn" id="startKyc" type="button">Start verification →</button></div>
+    <p id="kycMessage" class="form-hint" role="status"></p>
+    <form id="kycForm" class="kyc-form">
+      <div class="form-grid"><label>ID type<select id="kycIdType"><option value="nin">NIN</option><option value="bvn">BVN</option></select></label><label>ID number<input id="kycIdNumber" inputmode="numeric" maxlength="11" pattern="[0-9]{11}" placeholder="11 digits" autocomplete="off" required></label></div>
+      <label id="kycSelfieField" class="hidden">Selfie (take it now with your camera)<input id="kycSelfie" type="file" accept="image/*" capture="user"></label>
+    </form>
+    <div class="preview-actions"><button class="ghost-btn" id="cancelKyc" type="button">Not now</button><button class="primary-btn" id="startKyc" type="button">Check my ID →</button></div>
   </dialog>
 
-  <script src="/static/app.js?v=20261214-admin-nav"></script>
+  <script src="/static/app.js?v=20261214-split"></script>
 </body>
 </html>

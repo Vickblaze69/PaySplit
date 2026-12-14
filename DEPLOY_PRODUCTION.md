@@ -2,11 +2,11 @@
 
 ## Current package boundary
 
-This package is container-ready and runs behind Gunicorn. It includes `/health`, HTTP-only sessions, ownership checks, exact kobo calculations, idempotent execution, and safe simulation adapters. It must not be connected to real money rails until the provider adapters, webhook signatures, managed database, queue, rate limiting, email delivery, and audit monitoring are configured.
+This package is container-ready and runs behind Gunicorn. It includes `/health`, HTTP-only sessions, ownership checks, exact kobo calculations, idempotent execution, and safe simulation adapters. Paystack runs in Test Mode only (the app refuses live keys) and Dojah in its sandbox. It must not be connected to real money rails until a managed database, queue, rate limiting, beneficiary payouts and monitoring are in place.
 
 ## Required environment
 
-Copy `.env.example` into the hosting provider's secret/environment settings. Set a long random `PAYSplit_SECRET_KEY`, `PAYSplit_REQUIRE_AUTH=1`, and `PAYSplit_COOKIE_SECURE=1` behind HTTPS. Keep `PAYSplit_ALLOW_SIMULATION_WEBHOOK=0`; the bundled unsigned simulation endpoint must not be exposed publicly. Never commit `.env` or provider credentials.
+Copy `.env.example` into the hosting provider's secret/environment settings. Set a long random `PAYSplit_SECRET_KEY`, `PAYSplit_REQUIRE_AUTH=1`, and `PAYSplit_COOKIE_SECURE=1` behind HTTPS. Keep `PAYSplit_ALLOW_SIMULATION_WEBHOOK=0`; the bundled unsigned simulation endpoint must not be exposed publicly. Set `DOJAH_APP_ID`, `DOJAH_SECRET_KEY`, `PAYSTACK_SECRET_KEY` (and `PAYSTACK_WEBHOOK_SECRET` if used) as secrets, and point the Paystack webhook at `/api/paystack/webhook`. Never commit `.env` or provider credentials.
 
 ## Container
 

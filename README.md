@@ -1,7 +1,8 @@
 # PaySplit
-<<<<<<< HEAD
 
-PaySplit is a responsive salary-allocation preview app. This package is an assessment-safe simulation: it does not connect to a bank or move real money. The supplied product contract is in `requirements.md`; implementation boundaries are documented in `PRD_ALIGNMENT.md`.
+PaySplit splits a salary the moment it arrives. A user verifies their identity, gets a dedicated salary account, and sets rules (savings, a percentage to an everyday account, fixed amounts to people). When a confirmed salary payment lands, PaySplit runs the rules in priority order and records every movement in a double-entry ledger.
+
+Payments run in **Paystack Test Mode** and identity checks use the **Dojah sandbox**. No real money moves. Beneficiary amounts are recorded as "awaiting payout"; bank transfers to beneficiaries are not built yet.
 
 ## Run locally
 
@@ -9,45 +10,63 @@ PaySplit is a responsive salary-allocation preview app. This package is an asses
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env  # then add your Supabase project URL and publishable key
-export PAYSplit_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
-python app.py
+cp .env.example .env        # then fill in your own values
+python app.py               # http://localhost:3000
 ```
 
-Open `http://localhost:3000`, create a customer account, and explore. `/login` and `/get-started` show the PDF-inspired authentication screens over the landing cover. Signup collects first/last name, email, contact number and password; the contact number is saved on the account profile. Registration now uses Supabase Auth. Supabase sends a six-digit signup code to the supplied email; enter it on the verification screen before the app creates an authenticated session. The resend control requests a new code, and the login screen can request a password-recovery email. The login screen's “Remember for 30 days” option sets a 30-day permanent session. Admin access is separate at `http://localhost:3000/admin/login`; an operator must provision an account with the `admin` role before it can sign in there. Private API access and demo-user seeding are disabled unless explicitly configured. For a private throwaway assessment only, opt into the known demo workspace with `PAYSplit_REQUIRE_AUTH=0 PAYSplit_SEED_DEMO=1`; never use either setting on a public host. Data is stored in `data/paysplit.db`.
+Environment variables are listed in `.env.example`. Keep real keys in `.env` and in your host's secret settings only.
 
-## Included workflows
+To receive Paystack events locally, expose the app (for example with a tunnel) and set the webhook URL in the Paystack dashboard to `https://<your-host>/api/paystack/webhook`. The callback URL is `https://<your-host>/paystack/callback`.
 
-The public landing page follows the supplied PaySplit visual direction. The customer workspace includes Dashboard, Transactions, My Wallet, Split Rules and a KYC setup entry point. Wallet creation and listing use the existing authenticated wallet API. The dashboard supports salary plans, allocation validation, previews, simulated runs and history. Settings persist a user's name and phone; password changes are submitted to Supabase Auth using the signed-in session. The Figma admin design has a separate sign-in screen at `/admin/login` and role-gated, read-only Overview, Manage Users and user-detail screens at `/admin`, `/admin/users` and `/admin/users/<id>`. Admin roles are provisioned out of band; ordinary users cannot grant themselves admin access.
+### Supabase setup
 
-The simulation requires a current preview version and cycle key, rejects stale previews and duplicate plan/cycle runs, rounds percentage amounts down, labels transactions `Simulated`, and writes balanced ledger entries. No real funds are received or disbursed. A local-only pay-in simulation endpoint exists but is disabled by default and is unsigned; do not enable or expose it publicly.
+In Supabase, keep email confirmations on, set up Custom SMTP with a verified sender, and make sure the Confirm signup email template includes `{{ .Token }}` so users get a six-digit code. Use the project URL and publishable key only.
 
-## Implementation and production boundary
+## How it works
 
-`app.py` contains the Flask routes and owner checks; `money.py` contains exact calculation primitives; active templates are `landing.html`, `dashboard.html`, `settings.html`, `admin_login.html` and `admin.html`. Their styles and browser behavior are in `static/`. `templates/index.html` and `static/styles.css` are retained as a legacy prototype. See `architecture.md` for the Figma references.
+| Step | What happens | Where |
+|---|---|---|
+| Sign up | Supabase Auth with a six-digit email code | `app.py` auth routes |
+| Verify identity | Step 1 checks the NIN or BVN with Dojah. Step 2 checks a live selfie against that record. Only the ID type and last 4 digits are stored. | `/api/kyc/identity`, `/api/kyc/liveness`, `providers.py` |
+| Salary account | After approval, a Paystack dedicated account is created for the user | `/api/collection-account` |
+| Salary arrives | Paystack sends `charge.success`. The signature is checked, the event is stored once, the payment is verified with Paystack, then posted to the ledger as salary received | `/api/paystack/webhook`, `core.py` |
+| Split | Runs automatically for verified users, or with **Run now** on a confirmed payment that has not been split yet. Never twice for the same payment. | `core.run_split`, `split_engine.py` |
+| Records | Transactions, receipts, notifications, balances from the ledger, CSV statements | `/api/transactions`, `/api/balances`, `/api/statements.csv` |
+| Admin | Overview (including a ledger balance check), users, and test salary pay-ins for verified users with an active account | `/admin`, `/admin/payins` |
 
-The app is container-ready and exposes `/health`, but it is not production financial software. Production-grade authentication hardening, rate limiting, provider-backed KYC and liveness, signed payment events, real collection accounts/transfers, integer-kobo persistence migration, retries/queues, managed storage, compliance operations and admin audit logs still require dedicated implementation, credentials and security review. Do not connect real payment rails to this build.
+### Split rules
 
-To provision an admin for a controlled local review, register the intended account first, then have an authorized operator assign `role='admin'` directly in the database. Never expose an unauthenticated role-assignment route.
+- Rules run by priority, 1 first and 10 last. Equal priorities run in the order they were added.
+- Percentages are taken from the salary that actually arrived.
+- A rule is paid in full or skipped as "Skipped - Insufficient Funds", with the amount it needed and the amount left.
+- Whatever is not allocated stays in the salary account.
+- All money is stored and calculated as whole kobo. Percentage amounts round down.
+- Run status is Successful, Partially Completed (some rules skipped) or Failed.
 
-## Verification
+### Code layout
+
+- `split_engine.py`: the split calculation, with no database or web code.
+- `ledger.py`: append-only double-entry ledger. Balances are always worked out from postings.
+- `storage.py`: database schema and migrations. Older databases with naira decimals are converted to kobo on start-up.
+- `core.py`: plans, KYC state, pay-ins and split runs.
+- `providers.py`: Dojah and Paystack clients.
+- `app.py`: Flask routes and pages.
+
+## Tests
 
 ```bash
-python3 -m unittest discover -v
-python3 -m py_compile app.py money.py
+python -m unittest discover -v
 node --check static/app.js
-node --check static/settings.js
-node --check static/admin.js
 ```
 
-For deployment requirements, see `DEPLOY_PRODUCTION.md`. The deployment guide intentionally keeps `PAYSplit_ALLOW_SIMULATION_WEBHOOK=0`.
+The tests use fake Supabase, Dojah and Paystack clients, so they need no keys or network.
 
+## Known gaps
 
-## Supabase email authentication
+- Beneficiary payouts are not sent; amounts wait in an "awaiting beneficiary payout" ledger account.
+- Live Dojah and Paystack calls have not been run against real sandbox keys in this package; the clients are tested with recorded responses. Do a sandbox smoke test before a demo.
+- No OpenAPI document yet.
+- Wallets are separate from the plan; a wallet shows a balance when a rule pays into a pot of the same name.
+- SQLite is for local and assessment use only.
 
-Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in your deployment environment (or local `.env`). Use the project URL and publishable key from Supabase Project Settings → API. Do not use or expose the service-role/secret key. In Supabase Authentication → Providers → Email, keep email confirmations enabled. Configure Custom SMTP in Authentication → SMTP Settings and use a verified sender in your SMTP provider. The Confirm signup email template must include `{{ .Token }}` so the user receives a six-digit code.
-
-Registration, six-digit signup-code verification, resend, password login, and password-recovery email requests are handled by Supabase Auth. The Flask SQLite database stores PaySplit profile and workspace data; it does not verify passwords independently. Existing accounts created only in the old local preview must be recreated through Supabase Auth.
-=======
-PaySplit makes managing your salary easier. It helps you divide your income between savings, bills, and people you care about, so you can stay organised and keep track of where your money goes.
->>>>>>> 0811696c5e6d266a2d0d7875447af90fb9e1062c
+See `PRD_ALIGNMENT.md` for the requirement-by-requirement status and `DEPLOY_PRODUCTION.md` for deployment.

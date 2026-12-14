@@ -23,7 +23,7 @@ a{color:#444}
 <main>
 <a href="/admin">← Back to Admin Dashboard</a>
 <h1>Admin Pay-ins</h1>
-<p>Initiate and monitor Paystack test salary payments.</p>
+<p>Start and monitor Paystack test salary payments. Only users with approved identity checks and an active salary account can be paid in.</p>
 
 <section class="card">
 <h2>Start a test salary payment</h2>
@@ -31,8 +31,8 @@ a{color:#444}
 <label for="user">Select user</label>
 <select id="user" required><option value="">Loading users...</option></select>
 
-<label for="plan">Select salary plan</label>
-<select id="plan" required><option value="">Select a user first</option></select>
+<label for="plan">Salary plan to split with (optional; the newest plan is used if empty)</label>
+<select id="plan"><option value="">Select a user first</option></select>
 
 <label for="amount">Payment amount (₦)</label>
 <input id="amount" type="number" min="100" max="1000000" step="0.01" required>
@@ -46,8 +46,8 @@ a{color:#444}
 <h2>Recent pay-ins</h2>
 <div style="overflow-x:auto">
 <table>
-<thead><tr><th>User</th><th>Amount</th><th>Status</th><th>Plan</th><th>Reference</th></tr></thead>
-<tbody id="payments"><tr><td colspan="5">Loading payments...</td></tr></tbody>
+<thead><tr><th>User</th><th>Amount</th><th>Status</th><th>Split</th><th>Plan</th><th>Reference</th><th></th></tr></thead>
+<tbody id="payments"><tr><td colspan="7">Loading payments...</td></tr></tbody>
 </table>
 </div>
 </section>
@@ -71,13 +71,13 @@ async function api(url,options={}){
 async function loadUsers(){
   users=await api('/api/admin/payins/options');
   $('#user').innerHTML='<option value="">Choose a user</option>'+
-    users.map(u=>`<option value="${u.id}">${u.name} (${u.email})</option>`).join('');
+    users.map(u=>`<option value="${Number(u.id)}"${u.eligible?'':' disabled'}>${escapeHtml(u.name)} (${escapeHtml(u.email)})${u.eligible?'':` — not eligible: KYC ${escapeHtml(u.kyc_status)}, account ${escapeHtml(u.account_status)}`}</option>`).join('');
 }
 
 $('#user').addEventListener('change',()=>{
   const user=users.find(u=>String(u.id)===$('#user').value);
-  $('#plan').innerHTML='<option value="">Choose a salary plan</option>'+
-    (user?.plans||[]).map(p=>`<option value="${p.id}" data-salary="${p.salary}">${p.name} — ₦${Number(p.salary).toLocaleString()}</option>`).join('');
+  $('#plan').innerHTML='<option value="">Newest plan</option>'+
+    (user?.plans||[]).map(p=>`<option value="${Number(p.id)}" data-salary="${Number(p.salary)}">${escapeHtml(p.name)} — ₦${Number(p.salary).toLocaleString()}</option>`).join('');
   $('#amount').value='';
 });
 
@@ -98,7 +98,7 @@ $('#payinForm').addEventListener('submit',async e=>{
       method:'POST',
       body:JSON.stringify({
         user_id:Number($('#user').value),
-        plan_id:Number($('#plan').value),
+        plan_id:$('#plan').value?Number($('#plan').value):null,
         amount:Number($('#amount').value)
       })
     });
@@ -116,10 +116,11 @@ async function loadPayments(){
       <td>${escapeHtml(p.name)}<br>${escapeHtml(p.email)}</td>
       <td>₦${Number(p.amount).toLocaleString()}</td>
       <td>${escapeHtml(p.status)}</td>
-      <td>${escapeHtml(p.plan_name||'Regular funding')}</td>
+      <td>${escapeHtml(p.split_status||(p.status==='Confirmed'?'Waiting':'—'))}</td>
+      <td>${escapeHtml(p.plan_name||'Newest plan')}</td>
       <td>${escapeHtml(p.reference)}</td>
       <td>${p.status === 'Pending' ? '<button onclick="cancelPayment(' + p.id + ')">Cancel</button>' : '—'}</td>
-    </tr>`).join(''):'<tr><td colspan="6">No payments recorded yet.</td></tr>';
+    </tr>`).join(''):'<tr><td colspan="7">No payments recorded yet.</td></tr>';
 }
 
 async function cancelPayment(id) {
