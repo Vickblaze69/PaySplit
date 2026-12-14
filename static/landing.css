@@ -1,0 +1,251 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&display=swap');
+
+:root {
+  --canvas: #080808;
+  --canvas-left: #010101;
+  --canvas-right: #111111;
+  --blue: #33a7f5;
+  --text: #ffffff;
+  --muted: #d8d8d8;
+}
+
+* { box-sizing: border-box; }
+html, body { min-height: 100%; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  overflow-x: hidden;
+  background: #000;
+  color: var(--text);
+  font-family: 'DM Sans', Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.landing-shell {
+  position: relative;
+  width: min(100vw, 160vh, 1440px);
+  height: min(100vh, 62.5vw, 900px);
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  container-type: inline-size;
+  background:
+    radial-gradient(ellipse 45% 55% at 13% 91%, rgba(7, 49, 72, .95) 0%, rgba(6, 31, 46, .72) 42%, rgba(6, 18, 25, 0) 100%),
+    radial-gradient(ellipse 38% 50% at 34% 87%, rgba(5, 25, 37, .72) 0%, rgba(5, 18, 26, 0) 100%),
+    linear-gradient(105deg, var(--canvas-left) 0%, var(--canvas) 54%, var(--canvas-right) 100%);
+}
+
+.landing-nav {
+  position: absolute;
+  z-index: 5;
+  top: 2.2%;
+  left: 3.4%;
+  right: 3.4%;
+  height: 7%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.landing-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: .55cqw;
+  color: #f4f4f4;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.brand-mark {
+  position: relative;
+  display: inline-block;
+  width: 1.95cqw;
+  height: 1.75cqw;
+  min-width: 15px;
+  min-height: 14px;
+  overflow: hidden;
+  border-radius: .26cqw;
+  background: var(--blue);
+  transform: skew(-7deg);
+}
+.brand-mark::before {
+  content: '';
+  position: absolute;
+  width: 125%;
+  height: 30%;
+  top: 34%;
+  left: -12%;
+  background: #07141d;
+  transform: rotate(-42deg);
+}
+.brand-mark i {
+  position: absolute;
+  z-index: 1;
+  width: 22%;
+  height: 22%;
+  right: 12%;
+  top: 12%;
+  border-radius: 50%;
+  background: #07141d;
+}
+.brand-wordmark {
+  font-size: 1cqw;
+  font-weight: 500;
+  letter-spacing: -.035em;
+}
+
+.landing-nav-center {
+  position: absolute;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 3.2cqw;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.landing-nav-center a,
+.login-link {
+  color: #e6e6e6;
+  text-decoration: none;
+  font-size: 1.06cqw;
+  font-weight: 400;
+  transition: color 160ms ease;
+}
+.landing-nav-center a:hover,
+.login-link:hover { color: #fff; }
+.landing-nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 1.5cqw;
+}
+.login-link {
+  display: inline-flex;
+  align-items: center;
+  gap: .65cqw;
+  white-space: nowrap;
+}
+.login-link span { font-size: 1.18em; }
+.started-link {
+  width: 9.3cqw;
+  height: 4.1cqw;
+  min-width: 78px;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .5cqw;
+  border-radius: .58cqw;
+  background: var(--blue);
+  color: #fff;
+  text-decoration: none;
+  white-space: nowrap;
+  font-size: .94cqw;
+  font-weight: 500;
+  transition: background-color 160ms ease, transform 160ms ease;
+}
+.started-link:hover { background: #3aaff5; transform: translateY(-1px); }
+
+.landing-hero { position: absolute; inset: 0; }
+.hero-copy {
+  position: absolute;
+  z-index: 2;
+  left: 3.7%;
+  top: 29.5%;
+  width: 48%;
+}
+.hero-copy h1 {
+  margin: 0;
+  color: var(--text);
+  font-size: clamp(36px, 5.2cqw, 80px);
+  font-weight: 400;
+  line-height: .84;
+  letter-spacing: -.047em;
+}
+.hero-copy h1 span { display: block; white-space: nowrap; }
+.store-badges {
+  display: flex;
+  align-items: center;
+  gap: 1.1cqw;
+  margin-top: 1.9cqw;
+}
+.store-badge {
+  height: 4.1cqw;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .82cqw;
+  border: 1px solid rgba(255,255,255,.05);
+  border-radius: 1.15cqw;
+  background: #080909;
+  color: #f7f7f7;
+  box-shadow: 0 1px 3px rgba(0,0,0,.25);
+}
+.app-store { width: 12.25cqw; }
+.play-store { width: 11.25cqw; }
+.store-icon { flex: 0 0 auto; height: 1.65cqw; width: 1.45cqw; }
+.apple-icon { height: 1.62cqw; width: 1.38cqw; }
+.play-icon { height: 1.62cqw; width: 1.38cqw; }
+.store-copy { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.08; white-space: nowrap; }
+.store-copy span { font-size: .61cqw; font-weight: 400; color: #e1e1e1; }
+.store-copy strong { margin-top: .12cqw; font-size: .94cqw; font-weight: 500; color: #fff; }
+
+.hero-visual { position: absolute; inset: 0; pointer-events: none; }
+.laptop-screen,
+.laptop-base {
+  position: absolute;
+  display: block;
+  max-width: none;
+  height: auto;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.laptop-screen {
+  left: 41.7%;
+  top: 25.1%;
+  width: 58.3%;
+  height: 74.9%;
+  object-fit: fill;
+}
+.laptop-base {
+  left: 18.5%;
+  top: 84.9%;
+  width: 23.4%;
+  height: 15.1%;
+  object-fit: fill;
+}
+
+@media (max-width: 700px) {
+  body { display: block; min-height: 100vh; }
+  .landing-shell {
+    width: 100vw;
+    height: auto;
+    min-height: max(100svh, 760px);
+    max-width: none;
+    max-height: none;
+    aspect-ratio: auto;
+  }
+  .landing-nav { top: 20px; left: 22px; right: 22px; height: 42px; }
+  .brand-mark { width: 21px; height: 19px; border-radius: 3px; }
+  .brand-wordmark { font-size: 13px; }
+  .landing-nav-center { display: none; }
+  .landing-nav-actions { gap: 13px; }
+  .login-link { font-size: 12px; gap: 6px; }
+  .started-link { width: auto; min-width: 96px; height: 38px; min-height: 38px; padding: 0 11px; border-radius: 6px; font-size: 11px; gap: 6px; }
+  .hero-copy { left: 24px; top: 150px; width: calc(100% - 48px); }
+  .hero-copy h1 { font-size: clamp(42px, 11.5vw, 58px); line-height: .91; letter-spacing: -.052em; }
+  .store-badges { gap: 9px; margin-top: 24px; }
+  .store-badge { height: 43px; min-height: 43px; border-radius: 11px; gap: 7px; }
+  .app-store { width: 145px; }
+  .play-store { width: 139px; }
+  .store-icon, .apple-icon, .play-icon { width: 17px; height: 19px; }
+  .store-copy span { font-size: 7px; }
+  .store-copy strong { margin-top: 1px; font-size: 10px; }
+  .hero-visual { top: auto; bottom: 0; height: 46%; }
+  .laptop-screen { left: 14%; top: 4%; width: 100%; height: auto; }
+  .laptop-base { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+}

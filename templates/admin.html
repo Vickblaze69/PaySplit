@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PaySplit — Admin</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/admin.css">
+</head>
+<body>
+  <div class="admin-app" data-view="{{ 'detail' if target_user_id else ('list' if request.path.startswith('/admin/users') else 'overview') }}" data-user-id="{{ target_user_id or '' }}">
+    <header class="admin-header">
+      <a class="admin-brand" href="/admin" aria-label="PaySplit admin home"><span class="admin-mark" aria-hidden="true"><i></i><i></i></span><span>PaySplit</span></a>
+      <nav aria-label="Admin navigation">
+  <a href="/admin" class="{{ 'active' if request.path == '/admin' else '' }}">Overview</a>
+  <a href="/admin/users" class="{{ 'active' if request.path.startswith('/admin/users') else '' }}">Manage Users</a>
+  <a href="/admin/payins" class="{{ 'active' if request.path.startswith('/admin/payins') else '' }}">Pay-ins</a>
+  <a href="/settings">Settings</a>
+</nav>
+      <div class="admin-actions"><label class="header-search"><span aria-hidden="true">⌕</span><input id="headerSearch" type="search" placeholder="Search users" aria-label="Search users"></label><span class="admin-mode">Administrator</span><span class="profile-chip"><span class="mini-avatar">M</span><span>Marcus</span></span><button type="button" id="adminSignOut">Sign out</button></div>
+    </header>
+    <main class="admin-main">
+      <div class="breadcrumb"><a href="/admin">Dashboard</a><span>/</span><span id="crumbSection">Overview</span><span id="crumbUserWrap" class="hidden">/ <strong id="crumbUser"></strong></span></div>
+      <div id="adminError" class="notice error hidden" role="alert"></div>
+      <section id="overviewPage" class="admin-page hidden" aria-labelledby="overviewHeading">
+        <div class="page-heading welcome-heading"><div><span class="eyebrow">ADMIN OVERVIEW</span><h1 id="overviewHeading">Good afternoon, Marcus!</h1><p id="todayDate">Your workforce at a glance</p></div><a class="primary-link" href="/admin/users">Manage users <span>→</span></a></div>
+        <div class="stat-grid overview-stats"><article class="stat-card"><span>Total users</span><strong id="statUsers">—</strong><small>Registered accounts</small></article><article class="stat-card"><span>Verified users</span><strong id="statVerified">—</strong><small>Approved identity checks</small></article><article class="stat-card"><span>Pending verification</span><strong id="statKyc">—</strong><small>Awaiting review</small></article><article class="stat-card"><span>Total salary paid</span><strong id="statSalary">Not available</strong><small>Not provided by current admin API</small></article></div>
+        <div class="overview-columns"><section class="panel"><div class="panel-heading"><div><span class="eyebrow">WORKFORCE</span><h2>Enrolled employees</h2></div><a href="/admin/users">View all users →</a></div><div class="workforce-summary"><div><strong id="enrolledCount">—</strong><span>registered employees</span></div><div><strong id="verificationRate">—</strong><span>verified</span></div><div><strong id="planCount">—</strong><span>salary plans</span></div></div><div id="overviewUsers" class="table-wrap"></div></section>
+          <aside class="panel activity-panel"><div class="panel-heading"><div><span class="eyebrow">LATEST ACTIVITY</span><h2>Recent salary payments</h2></div></div><div class="activity-empty"><span class="activity-icon">↗</span><strong>No payment feed available</strong><p>Only recorded simulation activity is available in this preview. No real salary payments are initiated.</p><a href="/admin/users">Review user activity →</a></div><div class="activity-count"><span>Recorded split runs</span><strong id="statTransactions">—</strong></div></aside></div>
+      </section>
+      <section id="listPage" class="admin-page hidden" aria-labelledby="usersHeading">
+        <div class="page-heading"><div><span class="eyebrow">WORKFORCE DIRECTORY</span><h1 id="usersHeading">Manage Users</h1><p>Review employee accounts, identity verification and recorded setup details.</p></div></div>
+        <div class="stat-grid compact"><article class="stat-card"><span>Total users</span><strong id="listUserCount">—</strong></article><article class="stat-card"><span>Verified users</span><strong id="listVerifiedCount">—</strong></article><article class="stat-card"><span>Unverified users</span><strong id="listPendingCount">—</strong></article></div>
+        <section class="panel directory-panel"><div class="panel-heading directory-heading"><div><span class="eyebrow">EMPLOYEE DIRECTORY</span><h2>All employees</h2></div><div class="directory-tools"><label class="search-field"><span class="sr-only">Search users</span><span aria-hidden="true">⌕</span><input id="userSearch" type="search" placeholder="Search name or email"></label><div class="filter-pills" role="group" aria-label="Filter by verification"><button class="selected" type="button" data-filter="all">All</button><button type="button" data-filter="verified">Verified</button><button type="button" data-filter="unverified">Unverified</button></div></div></div><div id="userTable" class="table-wrap"></div></section>
+      </section>
+      <section id="detailPage" class="admin-page hidden" aria-labelledby="detailHeading">
+        <div class="page-heading"><div><span class="eyebrow">EMPLOYEE PROFILE</span><h1 id="detailHeading">User details</h1><p>Account details and recorded activity. Salary information not supplied by the current API.</p></div><a class="back-link" href="/admin/users">← Back to users</a></div>
+        <section class="profile-strip"><div class="avatar" id="userAvatar">PS</div><div class="profile-copy"><h2 id="detailName">—</h2><div class="profile-meta"><span id="detailEmail">—</span><span id="detailCountry">Country not available</span><span>Joined <time id="detailJoined">—</time></span></div></div><span id="verifyBadge" class="badge">Pending</span></section>
+        <div class="stat-grid detail-stats"><article class="stat-card"><span>Active wallet</span><strong id="detailWallets">—</strong><small>Saved wallet accounts</small></article><article class="stat-card"><span>Saved beneficiaries</span><strong id="detailBeneficiaries">—</strong><small>Across configured salary plans</small></article><article class="stat-card"><span>Active split rule</span><strong id="detailPlans">—</strong><small>Configured salary plans</small></article><article class="stat-card"><span>Expected salary date</span><strong id="detailSalaryDate">Not available</strong><small>Not supplied by current API</small></article></div>
+        <section class="panel detail-panel"><div class="tab-row" role="tablist" aria-label="User details"><button type="button" class="active" data-tab="transactions" role="tab" aria-selected="true">Transactions</button><button type="button" data-tab="split" role="tab" aria-selected="false">Split</button><button type="button" data-tab="wallets" role="tab" aria-selected="false">Wallets</button><button type="button" data-tab="beneficiary" role="tab" aria-selected="false">Beneficiary</button><button type="button" data-tab="profile" role="tab" aria-selected="false">Profile &amp; Verification</button></div><div id="detailTable" class="table-wrap"></div></section>
+      </section>
+      <footer class="admin-footnote">Administrator preview · Read-only · Recorded simulations only · No real funds are moved</footer>
+    </main>
+  </div>
+  <script src="/static/admin.js"></script>
+</body>
+</html>
+<thead>
+<tr>
+  <th>User</th>
+  <th>Amount</th>
+  <th>Status</th>
+  <th>Plan</th>
+  <th>Reference</th>
+  <th>Action</th>
+</tr>
+</thead>

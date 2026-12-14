@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PaySplit — Admin Pay-ins</title>
+<style>
+body{font-family:Arial,sans-serif;background:#f5f6fa;color:#20232b;margin:0;padding:30px}
+main{max-width:850px;margin:auto}
+.card{background:white;padding:24px;border-radius:14px;margin:20px 0}
+h1{margin-bottom:5px}
+label{display:block;margin:16px 0 7px;font-weight:bold}
+input,select{width:100%;padding:12px;border:1px solid #ddd;border-radius:8px;box-sizing:border-box}
+button{background:#20232b;color:white;border:0;border-radius:8px;padding:13px 20px;margin-top:18px;cursor:pointer}
+button:disabled{opacity:.5}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:12px;border-bottom:1px solid #eee}
+a{color:#444}
+#message{margin-top:15px}
+</style>
+</head>
+<body>
+<main>
+<a href="/admin">← Back to Admin Dashboard</a>
+<h1>Admin Pay-ins</h1>
+<p>Initiate and monitor Paystack test salary payments.</p>
+
+<section class="card">
+<h2>Start a test salary payment</h2>
+<form id="payinForm">
+<label for="user">Select user</label>
+<select id="user" required><option value="">Loading users...</option></select>
+
+<label for="plan">Select salary plan</label>
+<select id="plan" required><option value="">Select a user first</option></select>
+
+<label for="amount">Payment amount (₦)</label>
+<input id="amount" type="number" min="100" max="1000000" step="0.01" required>
+
+<button id="submit" type="submit">Continue to Paystack Test Checkout</button>
+<p id="message"></p>
+</form>
+</section>
+
+<section class="card">
+<h2>Recent pay-ins</h2>
+<div style="overflow-x:auto">
+<table>
+<thead><tr><th>User</th><th>Amount</th><th>Status</th><th>Plan</th><th>Reference</th></tr></thead>
+<tbody id="payments"><tr><td colspan="5">Loading payments...</td></tr></tbody>
+</table>
+</div>
+</section>
+</main>
+
+<script>
+const $=s=>document.querySelector(s);
+let users=[];
+
+async function api(url,options={}){
+  const response=await fetch(url,{
+    credentials:'same-origin',
+    headers:{'Content-Type':'application/json',...(options.headers||{})},
+    ...options
+  });
+  const data=await response.json();
+  if(!response.ok)throw new Error(data.error||data.message||'Request failed');
+  return data;
+}
+
+async function loadUsers(){
+  users=await api('/api/admin/payins/options');
+  $('#user').innerHTML='<option value="">Choose a user</option>'+
+    users.map(u=>`<option value="${u.id}">${u.name} (${u.email})</option>`).join('');
+}
+
+$('#user').addEventListener('change',()=>{
+  const user=users.find(u=>String(u.id)===$('#user').value);
+  $('#plan').innerHTML='<option value="">Choose a salary plan</option>'+
+    (user?.plans||[]).map(p=>`<option value="${p.id}" data-salary="${p.salary}">${p.name} — ₦${Number(p.salary).toLocaleString()}</option>`).join('');
+  $('#amount').value='';
+});
+
+$('#plan').addEventListener('change',()=>{
+  const option=$('#plan').selectedOptions[0];
+  $('#amount').value=option?.dataset.salary||'';
+});
+
+$('#payinForm').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const button=$('#submit');
+  const message=$('#message');
+  button.disabled=true;
+  message.textContent='Preparing Paystack checkout...';
+
+  try{
+    const result=await api('/api/admin/payins/initialize',{
+      method:'POST',
+      body:JSON.stringify({
+        user_id:Number($('#user').value),
+        plan_id:Number($('#plan').value),
+        amount:Number($('#amount').value)
+      })
+    });
+    window.location.assign(result.authorization_url);
+  }catch(error){
+    message.textContent=error.message;
+    button.disabled=false;
+  }
+});
+
+async function loadPayments(){
+  const rows=await api('/api/admin/payins');
+  $('#payments').innerHTML=rows.length?rows.map(p=>`
+    <tr>
+      <td>${escapeHtml(p.name)}<br>${escapeHtml(p.email)}</td>
+      <td>₦${Number(p.amount).toLocaleString()}</td>
+      <td>${escapeHtml(p.status)}</td>
+      <td>${escapeHtml(p.plan_name||'Regular funding')}</td>
+      <td>${escapeHtml(p.reference)}</td>
+      <td>${p.status === 'Pending' ? '<button onclick="cancelPayment(' + p.id + ')">Cancel</button>' : '—'}</td>
+    </tr>`).join(''):'<tr><td colspan="6">No payments recorded yet.</td></tr>';
+}
+
+async function cancelPayment(id) {
+  if (!confirm('Cancel this payment if it has failed or been abandoned?')) return;
+
+  try {
+    await api(`/api/admin/payins/${id}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    });
+    alert('Payment cancelled successfully.');
+    await loadPayments();
+  } catch (error) {
+    alert(error.message);
+    await loadPayments();
+  }
+}
+
+function escapeHtml(value){
+  return String(value??'').replace(/[&<>"']/g,c=>({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  })[c]);
+}
+
+Promise.all([loadUsers(),loadPayments()]).catch(error=>{
+  $('#message').textContent=error.message;
+  $('#payments').innerHTML='<tr><td colspan="6">Unable to load payments.</td></tr>';
+});
+</script>
+</body>
+</html>

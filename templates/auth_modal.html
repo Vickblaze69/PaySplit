@@ -1,0 +1,137 @@
+
+<div class="auth-scrim" role="presentation">
+  <section class="figma-auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-heading">
+    <a class="auth-close" href="/" aria-label="Close and return to PaySplit home">×</a>
+
+    <!-- LOGIN SCREEN -->
+    <div class="auth-screen{% if auth_intent == 'login' %} is-active{% endif %}" id="auth-login-screen">
+      <div class="auth-modal-mark" aria-hidden="true"><span class="brand-mark"><i></i></span></div>
+      <h1 id="auth-heading">Welcome back!</h1>
+      <p class="auth-intro">Please enter your details, to log in to your account</p>
+
+      <form id="auth-login-form" novalidate>
+        <label>Email<input id="auth-login-email" type="email" autocomplete="email" placeholder="Enter your email" required></label>
+        <label>Password<input id="auth-login-password" type="password" autocomplete="current-password" placeholder="Enter your password" required></label>
+
+        <div class="auth-form-options">
+          <label class="remember-option"><input id="auth-remember" type="checkbox"> Remember for 30 days</label>
+          <button id="forgot-password" type="button" class="auth-text-button">Forgot password?</button>
+        </div>
+
+        <p class="auth-feedback" id="password-reset-note" role="status"></p>
+        <p class="auth-feedback" id="login-feedback" role="alert"></p>
+        <button class="auth-submit" type="submit">Confirm</button>
+      </form>
+
+      <p class="auth-switch-line">Don’t have an account? <a href="/get-started">Create One</a></p>
+    </div>
+
+    <!-- REGISTRATION SCREEN -->
+    <div class="auth-screen{% if auth_intent == 'register' %} is-active{% endif %}" id="auth-register-screen">
+      <div class="auth-modal-mark" aria-hidden="true"><span class="brand-mark"><i></i></span></div>
+      <h1>Create an account</h1>
+      <p class="auth-intro">Enter your details to create your PaySplit account</p>
+
+      <form id="auth-register-form" novalidate>
+        <div class="auth-name-grid">
+          <label>First Name<input id="auth-first-name" autocomplete="given-name" placeholder="Enter first name" required></label>
+          <label>Last Name<input id="auth-last-name" autocomplete="family-name" placeholder="Enter last name" required></label>
+        </div>
+
+        <label>Email address<input id="auth-register-email" type="email" autocomplete="email" placeholder="Enter your email address" required></label>
+        <label>Contact number<input id="auth-register-phone" type="tel" autocomplete="tel" placeholder="Enter your phone number" required></label>
+        <label>Create password<input id="auth-register-password" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" required></label>
+
+        <p class="auth-preview-note">We’ll send a 6-digit verification code to your email address.</p>
+        <p class="auth-feedback" id="register-feedback" role="alert"></p>
+        <button class="auth-submit" type="submit">Confirm</button>
+      </form>
+
+      <p class="auth-switch-line">Already have an account? <a href="/login">Sign in</a></p>
+    </div>
+
+    <!-- EMAIL VERIFICATION SCREEN -->
+    <div class="auth-screen" id="auth-code-screen">
+      <div class="auth-modal-mark" aria-hidden="true"><span class="brand-mark"><i></i></span></div>
+      <h1>Verify your account</h1>
+      <p class="auth-intro">We’ve sent a 6-digit code to <strong id="code-recipient"></strong></p>
+
+      <form id="auth-code-form" novalidate>
+        <label class="sr-only" for="auth-code">Verification code</label>
+        <input id="auth-code" class="auth-code-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="_  _  _  _  _  _" required>
+
+        <p class="auth-preview-note">Enter the 6-digit code from the email to verify your account.</p>
+        <p class="auth-feedback" id="code-feedback" role="alert"></p>
+        <button class="auth-submit" type="submit">Confirm</button>
+      </form>
+
+      <p class="auth-resend">Didn’t get a code? <button id="resend-code" type="button" class="auth-text-button">Click to resend.</button></p>
+      <p class="auth-feedback" id="resend-status" role="status"></p>
+    </div>
+
+    <!-- WELCOME SCREEN -->
+    <div class="auth-screen" id="auth-welcome-screen">
+      <div class="welcome-check" aria-hidden="true">✓</div>
+      <span class="auth-kicker">ACCOUNT CREATED</span>
+      <h1 id="welcome-heading">Welcome to PaySplit</h1>
+      <p class="auth-intro">Your email is verified. Let’s personalise your profile and set up your salary partitions in under 3 minutes.</p>
+
+      <div class="onboarding-steps">
+        <article><span>1</span><div><strong>Profile &amp; Identity Verification</strong><small>Biometric liveness</small></div></article>
+        <article><span>2</span><div><strong>Setup Checklist</strong><small>Income, vaults &amp; rules</small></div></article>
+      </div>
+
+      <div class="welcome-actions">
+        <a class="auth-secondary" href="/dashboard">Go to Dashboard</a>
+        <a class="auth-submit" href="/dashboard?onboarding=kyc">Continue to KYC</a>
+      </div>
+
+      <p class="auth-preview-note">KYC and transfers remain simulated in this preview.</p>
+    </div>
+
+    <!-- PASSWORD RESET SCREEN -->
+    <div class="auth-screen{% if auth_intent == 'reset_password' %} is-active{% endif %}" id="auth-reset-password-screen">
+      <div class="auth-modal-mark" aria-hidden="true">
+        <span class="brand-mark"><i></i></span>
+      </div>
+
+      <h1>Reset your password</h1>
+      <p class="auth-intro">Choose a new password for your PaySplit account.</p>
+
+      <form id="auth-reset-password-form" novalidate>
+        <label>
+          New password
+          <input
+            id="auth-new-password"
+            type="password"
+            autocomplete="new-password"
+            minlength="8"
+            placeholder="At least 8 characters"
+            required
+          >
+        </label>
+
+        <label>
+          Confirm new password
+          <input
+            id="auth-confirm-password"
+            type="password"
+            autocomplete="new-password"
+            minlength="8"
+            placeholder="Confirm your new password"
+            required
+          >
+        </label>
+
+        <p class="auth-feedback" id="reset-password-feedback" role="alert"></p>
+
+        <button class="auth-submit" type="submit">Save new password</button>
+      </form>
+
+      <p class="auth-switch-line">
+        Remember your password? <a href="/login">Back to login</a>
+      </p>
+    </div>
+
+  </section>
+</div>

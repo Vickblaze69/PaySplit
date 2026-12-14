@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PaySplit — Settings</title>
+  <link rel="stylesheet" href="/static/settings.css">
+</head>
+<body>
+  <div class="settings-app">
+    <header class="settings-header">
+      <a class="settings-logo" href="/"><span class="settings-logo-mark"><i></i><i></i></span><span>PaySplit</span></a>
+      <nav class="settings-nav" aria-label="Primary navigation">
+        <a href="/dashboard">Overview</a>
+        <a class="active" href="/settings">Settings</a>
+      </nav>
+      <div class="settings-actions"><button id="userMenuButton" class="user-menu-button" type="button" aria-expanded="false" aria-controls="userMenu"><span id="userInitials">PS</span><strong id="userShortName">Account</strong><b>⌄</b></button><div id="userMenu" class="user-menu hidden"><span id="userMenuEmail">Account</span><a href="/dashboard">Open dashboard</a><button id="signOutButton" type="button">Sign out</button></div></div>
+    </header>
+    <main class="settings-main">
+      <div class="breadcrumb"><a href="/dashboard">Dashboard</a><span>/</span><strong>Settings</strong></div>
+      <h1>Settings</h1>
+      <div class="settings-layout">
+        <aside class="account-card"><div class="account-avatar" id="accountInitials">PS</div><h2 id="accountName">Account</h2><span id="accountRole" class="role-pill">Member</span><dl><div><dt>Email</dt><dd id="accountId">—</dd></div></dl><button id="accountSignOut" class="signout-button" type="button">Sign Out</button></aside>
+        <section class="settings-panels">
+          <section class="settings-panel"><div class="panel-heading"><div><span class="section-kicker">ACCOUNT</span><h2>Personal details</h2></div><span class="edit-label">Editable</span></div><form id="personalForm" class="details-grid"><label>First name<input id="firstName" name="firstName" autocomplete="given-name" required></label><label>Last name<input id="lastName" name="lastName" autocomplete="family-name"></label><label class="wide">Email address<input id="emailAddress" name="email" type="email" autocomplete="email" readonly aria-describedby="emailHelp"><small id="emailHelp">Email changes require a verification flow that is not connected in this preview.</small></label><label class="wide">Phone number<input id="phoneNumber" name="phone" autocomplete="tel" maxlength="40" placeholder="+234 800 000 0000"></label><div class="panel-footer"><span id="personalMessage" role="status" aria-live="polite"></span><button class="blue-button" type="submit">Save changes</button></div></form></section>
+          <section class="settings-panel"><div class="panel-heading"><div><span class="section-kicker">SECURITY</span><h2>Password</h2><p>Update your password after confirming your current one.</p></div></div><form id="passwordForm" class="password-form"><label>Current password<input id="currentPassword" type="password" autocomplete="current-password" required></label><label>New password<input id="newPassword" type="password" autocomplete="new-password" minlength="8" required></label><label>Confirm new password<input id="confirmPassword" type="password" autocomplete="new-password" minlength="8" required></label><div class="panel-footer"><span id="passwordMessage" role="status" aria-live="polite"></span><button class="blue-button" type="submit">Change password</button></div></form></section>
+        </section>
+      </div>
+    </main>
+  </div>
+  <script src="/static/settings.js"></script>
+</body>
+</html>

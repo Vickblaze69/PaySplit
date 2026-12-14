@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PaySplit</title>
+  <meta name="description" content="We automate salary partitions that ignite financial clarity.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/landing.css">
+  {% if auth_intent %}<link rel="stylesheet" href="/static/auth-flow.css">{% endif %}
+</head>
+<body>
+  <main class="landing-shell">
+    <nav class="landing-nav" aria-label="Main navigation">
+      <a class="landing-brand" href="/" aria-label="PaySplit home">
+        <span class="brand-mark" aria-hidden="true"><i></i></span>
+        <span class="brand-wordmark">Paysplit</span>
+      </a>
+
+      <div class="landing-nav-center">
+        <a href="#about">About PaySplit</a>
+        <a href="#blog">Blog</a>
+        <a href="#contact">Contact</a>
+      </div>
+
+      <div class="landing-nav-actions">
+        <a class="login-link" href="/login">Login <span aria-hidden="true">→</span></a>
+        <a class="started-link" href="/get-started">Get Started <span aria-hidden="true">→</span></a>
+      </div>
+    </nav>
+
+    <section class="landing-hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <h1 id="hero-title">
+          <span>We automate</span>
+          <span>salary partitions</span>
+          <span>that ignite</span>
+          <span>financial clarity.</span>
+        </h1>
+
+        <div class="store-badges" aria-label="PaySplit mobile app stores">
+          <div class="store-badge app-store" role="img" aria-label="Download on the App Store">
+            <svg class="store-icon apple-icon" viewBox="0 0 24 28" aria-hidden="true">
+              <path d="M16.9 14.8c0-2.8 2.3-4.1 2.4-4.2a5.2 5.2 0 0 0-4.1-2.2c-1.7-.2-3.4 1-4.3 1-1 0-2.3-1-3.8-1-1.9.1-3.7 1.2-4.7 2.9-2 3.5-.5 8.7 1.5 11.6 1 1.4 2.1 3 3.6 2.9 1.4-.1 1.9-.9 3.6-.9s2.1.9 3.6.9 2.5-1.4 3.5-2.8a12.7 12.7 0 0 0 1.6-3.3 4.8 4.8 0 0 1-2.9-4.9ZM14 6.5a5 5 0 0 0 1.2-3.6 5 5 0 0 0-3.3 1.7 4.7 4.7 0 0 0-1.2 3.5A4.2 4.2 0 0 0 14 6.5Z" fill="currentColor"/>
+            </svg>
+            <span class="store-copy"><span>Download on the</span><strong>App Store</strong></span>
+          </div>
+          <div class="store-badge play-store" role="img" aria-label="Download on the Google Play">
+            <svg class="store-icon play-icon" viewBox="0 0 24 28" aria-hidden="true">
+              <path d="M4 2.4c-.4.3-.6.8-.6 1.5v20.2c0 .7.2 1.2.6 1.5L15.8 15 4 2.4Z" fill="currentColor"/>
+              <path d="m17.2 16.5-3.1 3.3-8.5 5.8L16 15.4l1.2 1.1Z" fill="currentColor"/>
+              <path d="m17.2 11.5 3.7 2.1c1 .6 1 1.5 0 2.1l-3.7 2.1-2.8-2.8 2.8-3.5Z" fill="currentColor"/>
+              <path d="M5.6 2.4 14.1 8l3.1 3.3-1.2 1.1L5.6 2.4Z" fill="currentColor"/>
+            </svg>
+            <span class="store-copy"><span>Download on the</span><strong>Google play</strong></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero-visual" aria-hidden="true">
+        <img class="laptop-screen" src="/static/figma-laptop-screen.webp" alt="">
+        <img class="laptop-base" src="/static/figma-laptop-base.webp" alt="">
+      </div>
+    </section>
+  </main>
+  {% if auth_intent %}
+    {% include 'auth_modal.html' %}
+    <script src="/static/auth-flow.js" defer></script>
+  {% endif %}
+</body>
+</html>

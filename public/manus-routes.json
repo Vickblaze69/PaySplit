@@ -1,0 +1,1 @@
+{"routes":[{"path":"/","title":"PaySplit Landing"},{"path":"/dashboard","title":"PaySplit Dashboard"},{"path":"/history","title":"PaySplit History"},{"path":"/settings","title":"PaySplit Settings"},{"path":"/admin","title":"PaySplit Admin Overview"},{"path":"/admin/users","title":"PaySplit Manage Users"},{"path":"/admin/users/:user_id","title":"PaySplit User Details"}]}

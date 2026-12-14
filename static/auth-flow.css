@@ -1,0 +1,37 @@
+/* PaySplit authentication flow — modal layouts based on Authentication.pdf */
+.auth-scrim{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:20px;background:rgba(4,10,15,.56);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
+.figma-auth-modal{position:relative;width:min(100%,430px);max-height:calc(100vh - 40px);overflow:auto;padding:30px 32px 25px;border:1px solid rgba(255,255,255,.75);border-radius:8px;background:#fff;color:#17212b;box-shadow:0 25px 80px rgba(0,0,0,.35);font-family:'DM Sans',Arial,sans-serif}
+.auth-close{position:absolute;right:13px;top:9px;color:#8a959c;text-decoration:none;font-size:21px;line-height:1}
+.auth-modal-mark{display:flex;justify-content:center;margin:0 0 14px}
+.auth-modal-mark .brand-mark{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:#edf8fd}
+.auth-modal-mark .brand-mark i{display:block;width:12px;height:12px;border-radius:50%;background:linear-gradient(135deg,#299ddd,#126b9c)}
+.auth-screen{display:none}.auth-screen.is-active{display:block}
+.figma-auth-modal h1{margin:0 0 7px;text-align:center;font-size:22px;line-height:1.25;letter-spacing:-.035em;color:#152332}
+.auth-intro{margin:0 0 20px;text-align:center;color:#687681;font-size:11px;line-height:1.55}
+.auth-intro strong{color:#243b4a;overflow-wrap:anywhere}
+.figma-auth-modal form{display:grid;gap:13px}
+.figma-auth-modal form>label,.auth-name-grid>label{display:grid;gap:6px;color:#263541;font-size:10px;font-weight:600}
+.figma-auth-modal input:not([type=checkbox]){width:100%;height:40px;padding:0 12px;border:1px solid #d9e0e5;border-radius:5px;background:#fff;color:#14232e;font:400 11px 'DM Sans',Arial,sans-serif;outline:0;transition:border-color .16s,box-shadow .16s}
+.figma-auth-modal input:focus{border-color:#299ddd;box-shadow:0 0 0 3px rgba(41,157,221,.12)}
+.figma-auth-modal input::placeholder{color:#a3adb5}
+.auth-form-options{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:-1px;color:#66747e;font-size:9px}
+.remember-option{display:flex;align-items:center;gap:6px;cursor:pointer}.remember-option input{accent-color:#299ddd;width:13px;height:13px;margin:0}
+.auth-text-button{padding:0;border:0;background:none;color:#258dc0;font:600 9px 'DM Sans',Arial,sans-serif;cursor:pointer;text-decoration:none}
+.auth-submit,.auth-secondary{display:flex;min-height:39px;align-items:center;justify-content:center;padding:0 14px;border:1px solid #299ddd;border-radius:5px;background:#2ea5e7;color:white;text-align:center;text-decoration:none;font:700 10px 'DM Sans',Arial,sans-serif;cursor:pointer;box-shadow:0 5px 11px rgba(37,151,207,.18);transition:background .15s,transform .15s}
+.auth-submit:hover{background:#208fce;transform:translateY(-1px)}
+.auth-switch-line,.auth-resend{margin:16px 0 0;text-align:center;color:#66747e;font-size:10px}
+.auth-switch-line a{color:#167eb3;font-weight:700;text-decoration:none}.auth-switch-line a:hover,.auth-resend button:hover{text-decoration:underline}
+.auth-feedback{margin:0;color:#b43838;font-size:10px;line-height:1.4;min-height:0}.auth-feedback:empty{display:none}
+.auth-feedback.is-success{color:#357c58}.auth-submit:disabled{opacity:.65;cursor:wait;transform:none}
+.auth-preview-note{margin:1px 0;color:#84919a;font-size:9px;line-height:1.45}.auth-preview-note strong{color:#263947;letter-spacing:.1em}
+.auth-name-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.auth-code-input{height:54px!important;text-align:center;letter-spacing:.62em;padding-left:calc(12px + .62em)!important;font-size:20px!important;font-weight:700!important;font-variant-numeric:tabular-nums}
+.auth-resend button{font-size:10px}
+.welcome-check{display:grid;width:54px;height:54px;place-items:center;margin:4px auto 13px;border-radius:50%;background:#e8f6fb;color:#238dbc;font-size:28px;font-weight:700}
+.auth-kicker{display:block;margin-bottom:6px;text-align:center;color:#268fb9;font-size:8px;font-weight:700;letter-spacing:.12em}
+.onboarding-steps{display:grid;gap:9px;margin:18px 0;padding:13px;border:1px solid #e5ebef;border-radius:6px;background:#fbfdfe}
+.onboarding-steps article{display:flex;align-items:center;gap:10px}.onboarding-steps article>span{display:grid;width:24px;height:24px;flex:0 0 24px;place-items:center;border-radius:50%;background:#e7f5fb;color:#238dbb;font-size:10px;font-weight:700}
+.onboarding-steps strong,.onboarding-steps small{display:block}.onboarding-steps strong{font-size:9px;color:#263847}.onboarding-steps small{margin-top:3px;color:#7b8992;font-size:8px}
+.welcome-actions{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:16px 0 11px}.auth-secondary{border-color:#d6e1e7;background:#fff;color:#2e4655;box-shadow:none}.auth-secondary:hover{background:#f5fafc}.welcome-actions .auth-submit{font-size:9px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(max-width:560px){.auth-scrim{padding:12px}.figma-auth-modal{width:min(100%,390px);padding:27px 20px 22px}.figma-auth-modal h1{font-size:20px}.welcome-actions{grid-template-columns:1fr}.auth-form-options{font-size:8px}}

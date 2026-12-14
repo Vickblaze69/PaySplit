@@ -1,0 +1,13 @@
+.git
+.gitignore
+__pycache__
+*.pyc
+.venv
+data
+.env
+*.db
+README.md
+architecture.md
+requirements.md
+SUBMISSION_NOTES.md
+test_*.py

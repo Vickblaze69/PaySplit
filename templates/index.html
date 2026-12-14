@@ -1,0 +1,45 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PaySplit — your salary has a plan</title>
+  <meta name="description" content="A calm, clear salary routing dashboard for savings and transfers.">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail">
+      <div class="brand"><span class="brand-mark"><i></i><i></i></span><span>PaySplit</span></div>
+      <div class="rail-label">Workspace</div>
+      <button class="nav-item active" data-view="overview"><span>◒</span> Overview</button>
+      <button class="nav-item" data-view="history"><span>↺</span> History <em id="historyCount">0</em></button>
+      <div class="rail-footer"><div class="profile-dot">AS</div><div><strong>Annah Sunday</strong><small>Personal workspace</small></div><span>•••</span></div>
+    </aside>
+    <main class="content">
+      <header class="topbar"><div><p class="eyebrow">PaySplit / financial clarity / <span id="todayLabel"></span></p><h1>Automate your salary partitions.</h1></div><button class="ghost-btn" id="newPlanBtn">＋ New plan</button></header>
+      <div id="toast" class="toast" role="status"></div>
+      <section id="overviewView" class="view">
+        <div class="hero-grid">
+          <div class="hero-card"><div class="hero-copy"><span class="eyebrow mint">CURRENT PLAN / AUTOMATED</span><h2 id="planNameDisplay">Loading your plan…</h2><p>We automate the important moves before the rest gets spent—so every pay cycle feels intentional.</p><div class="hero-actions"><button class="primary-btn" id="previewBtn">Preview next cycle <span>→</span></button><button class="text-btn" id="editPlanBtn">Edit plan</button></div></div><div class="hero-orbit"><div class="orbit-ring ring-one"></div><div class="orbit-ring ring-two"></div><div class="orbit-core"><small>AVAILABLE</small><strong id="heroRemaining">₦0</strong></div></div></div>
+          <div class="stat-card"><span class="eyebrow">MONTHLY INCOME</span><strong id="salaryStat">₦0</strong><div class="stat-foot"><span class="status-dot"></span><span>Plan is on track</span></div></div>
+        </div>
+        <div class="dashboard-grid">
+          <section class="panel breakdown-panel"><div class="panel-head"><div><span class="eyebrow">ALLOCATION MAP</span><h3>Where your money goes</h3></div><span class="cycle-pill" id="frequencyLabel">Monthly</span></div><div class="donut-wrap"><div class="donut" id="donut" role="img" aria-label="Allocation breakdown"><div><strong id="allocatedStat">₦0</strong><small>allocated</small></div></div><div class="legend" id="legend"></div></div><div class="progress-label"><span>Plan coverage</span><strong id="coverageLabel">0%</strong></div><div class="progress" role="progressbar" aria-label="Plan coverage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="coverageBar"></i></div></section>
+          <section class="panel plan-panel"><div class="panel-head"><div><span class="eyebrow">YOUR RULES</span><h3>Allocation plan</h3></div><button class="icon-btn" id="quickEditBtn" aria-label="Edit allocation plan">✎</button></div><div id="rulesList" class="rules-list"></div><div class="balance-row"><span>Remaining after split</span><strong id="remainingStat">₦0</strong></div><button class="execute-btn" id="executeBtn">Run this pay cycle <span>↗</span></button></section>
+        </div>
+        <section class="panel activity-panel"><div class="panel-head"><div><span class="eyebrow">RECENT ACTIVITY</span><h3>Latest pay-cycle moves</h3></div><button class="text-btn" data-view="history">See all history →</button></div><div id="activityList" class="activity-list"></div></section>
+      </section>
+      <section id="historyView" class="view hidden"><div class="page-heading"><div><span class="eyebrow">AUDIT TRAIL</span><h2>Transaction history</h2><p>A plain record of every simulated pay-cycle execution.</p></div><button class="primary-btn" id="historyNewBtn">＋ Create plan</button></div><div class="panel history-panel"><div class="filter-row"><span id="historySummary">0 executions</span><select id="historyFilter"><option value="all">All status</option><option value="Completed">Completed</option></select></div><div id="fullHistoryList"></div></div></section>
+    </main>
+  </div>
+  <dialog id="planDialog"><form method="dialog" id="planForm"><div class="dialog-head"><div><span class="eyebrow">PLAN BUILDER</span><h2>Give your money a route.</h2></div><button type="button" class="close-btn" id="closeDialog">×</button></div><input type="hidden" id="planId"><label>Plan name<input id="planName" placeholder="My monthly flow" required></label><div class="form-grid"><label>Monthly salary<input id="salary" type="number" min="1" step="0.01" placeholder="600000" required></label><label>Pay cycle<select id="frequency"><option>Monthly</option><option>Biweekly</option><option>Weekly</option></select></label></div><div class="form-grid"><label>Main destination<input id="destinationName" placeholder="Everyday account" required></label><label>Destination %<input id="destinationPercentage" type="number" min="0" max="100" step="0.1" placeholder="15"></label></div><label>Savings<input id="savings" type="number" min="0" step="0.01" placeholder="200000"></label><div class="beneficiary-heading"><span>Beneficiaries</span><button type="button" class="text-btn" id="addBeneficiary">＋ Add person</button></div><div id="beneficiaryFields"></div><div id="formError" class="form-error"></div><button class="primary-btn full-btn" type="submit">Save allocation plan <span>→</span></button></form></dialog>
+  <dialog id="previewDialog"><div class="dialog-head"><div><span class="eyebrow mint">NEXT PAY CYCLE</span><h2>Preview before it moves.</h2></div><button type="button" class="close-btn" id="closePreview">×</button></div><div id="previewContent"></div><div class="preview-actions"><button class="ghost-btn" id="cancelPreview">Not yet</button><button class="execute-btn" id="confirmExecute">Confirm & run <span>↗</span></button></div></dialog>
+
+  <!-- Dojah Web SDK -->
+  <script src="https://widget.dojah.io/widget.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

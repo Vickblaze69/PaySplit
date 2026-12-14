@@ -1,0 +1,257 @@
+```html
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PaySplit — your salary has a plan</title>
+  <meta name="description" content="A calm, clear salary routing dashboard for savings and transfers.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/dashboard.css?v=20261212-accounts">
+</head>
+<body data-auth-intent="{{ auth_intent|default('') }}">
+  <section id="authView" class="auth-view hidden" aria-labelledby="authTitle">
+    <div class="auth-card">
+      <a class="auth-brand" href="/"><span class="brand-mark"><i></i><i></i></span><span>PaySplit</span></a>
+      <span class="eyebrow">PREVIEW ACCESS</span>
+      <h1 id="authTitle">Give your money a route.</h1>
+      <p id="authSubtitle">Sign in to explore your salary routing workspace.</p>
+      <div class="auth-progress"><i class="active"></i><i></i><span id="authStepLabel">Step 1 of 2</span></div>
+      <form id="authForm">
+        <div id="authStepEmail">
+          <label>Email<input id="authEmail" type="email" autocomplete="email" required placeholder="you@example.com"></label>
+          <p class="field-hint">Use your email to sign in or create a separate workspace.</p>
+          <button class="primary-btn full-btn" type="button" id="authContinue">Continue <span>→</span></button>
+        </div>
+        <div id="authStepDetails" class="hidden">
+          <button class="back-link" type="button" id="authBack">← Change email</button>
+          <label id="authNameLabel" class="hidden">Name<input id="authName" autocomplete="name" placeholder="Your name"></label>
+          <label>Password<input id="authPassword" type="password" autocomplete="current-password" minlength="8" required placeholder="At least 8 characters"></label>
+          <div id="authError" class="form-error" role="alert"></div>
+          <button class="primary-btn full-btn" type="submit" id="authSubmit">Sign in <span>→</span></button>
+        </div>
+      </form>
+      <button class="text-btn auth-switch" id="authSwitch" type="button">Create an account</button>
+      <p class="auth-note">PaySplit preview. Salary routing and transfers are simulated.</p>
+      <p class="auth-note"><a href="/admin/login">Administrator sign in</a></p>
+    </div>
+  </section>
+
+  <div id="appShell" class="shell hidden">
+    <aside class="rail">
+      <div class="brand"><span class="brand-mark"><i></i><i></i></span><span>PaySplit</span></div>
+      <div class="rail-label">Workspace</div>
+
+      <nav class="workspace-nav" aria-label="Workspace">
+        <button class="nav-item active" data-view="overview"><span>◒</span> Dashboard</button>
+        <button class="nav-item" data-view="history"><span>↺</span> Transactions <em id="historyCount">0</em></button>
+        <button class="nav-item" data-view="wallets"><span>▣</span> Destination</button>
+        <button class="nav-item" data-view="rules"><span>⌘</span> Split Rules</button>
+        <a class="nav-item hidden" id="adminNavLink" href="/admin">
+          <span>⚙</span> Admin Dashboard
+        </a>
+      </nav>
+
+      <div class="rail-tools"><button type="button" class="notice-trigger" id="noticeTrigger" aria-label="Notifications">♧<i></i></button></div>
+      <div class="rail-footer">
+        <button class="profile-trigger" id="profileTrigger" type="button" aria-expanded="false" aria-controls="accountMenu">
+          <span class="profile-dot" id="profileInitials">PS</span>
+          <span class="profile-copy"><strong id="profileName">PaySplit user</strong><small id="profileEmail">Demo workspace</small></span>
+          <span class="profile-more">•••</span>
+        </button>
+        <div id="accountMenu" class="account-menu hidden" role="menu">
+          <span class="menu-label">ACCOUNT</span>
+          <span id="menuUserName">Demo user</span>
+          <span class="menu-status">Demo workspace</span>
+          <a href="/settings">View account details</a>
+          <button type="button" id="logoutBtn" role="menuitem">Sign out</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <header class="topbar">
+        <div><p class="eyebrow">PaySplit / financial clarity / <span id="todayLabel"></span></p><h1>Automate your salary partitions.</h1></div>
+        <button class="ghost-btn" id="newPlanBtn">＋ New plan</button>
+      </header>
+
+      <div class="demo-banner" role="note">
+        <strong>Preview environment</strong>
+        <span>Paystack Test Mode is available for checkout. Salary splitting and wallet transfers remain simulations.</span>
+      </div>
+
+      <section id="setupSection" class="setup-section hidden" aria-labelledby="setupTitle">
+        <div class="setup-copy"><span class="eyebrow mint">GETTING STARTED</span><h2 id="setupTitle">Set up your PaySplit workspace.</h2><p>Complete these steps to make your preview feel like your own.</p></div>
+        <div class="setup-progress"><strong id="setupPercent">0%</strong><span id="setupSummary">0 of 6 complete</span><div><i id="setupBar"></i></div></div>
+        <div id="setupItems" class="setup-items"></div>
+      </section>
+
+      <div id="toast" class="toast" role="status"></div>
+
+      <section id="loadingState" class="panel loading-state" aria-live="polite"><div class="spinner"></div><strong>Loading your workspace…</strong><span>Preparing your plan and activity.</span></section>
+      <section id="errorState" class="panel error-state hidden" role="alert"><strong>We couldn’t load the workspace.</strong><span id="loadErrorMessage">Check your connection and try again.</span><button class="primary-btn" id="retryLoadBtn" type="button">Try again</button></section>
+
+      <section id="overviewView" class="view hidden">
+        <div class="hero-grid">
+          <div class="hero-card">
+            <div class="hero-copy">
+              <span class="eyebrow mint">YOUR PAY-SPLIT WORKSPACE</span>
+              <h2>Good afternoon, <span id="welcomeName">Paul</span>!</h2>
+              <p>Here’s how your salary is being organised. Review your plan before the next pay day.</p>
+              <div class="hero-actions"><button class="primary-btn" id="previewBtn">Preview next cycle <span>→</span></button><button class="text-btn" id="editPlanBtn">Edit salary plan</button></div>
+              <span class="hidden" id="planNameDisplay">Loading your plan…</span>
+            </div>
+            <div class="hero-orbit"><div class="orbit-ring ring-one"></div><div class="orbit-ring ring-two"></div><div class="orbit-core"><small>PLAN BALANCE</small><strong id="heroRemaining">₦0</strong></div></div>
+            <div class="hero-notice"><span class="notice-indicator">●</span><strong>Notification</strong><small>Your next split preview is ready to review.</small><button type="button" id="heroNoticeView">View</button></div>
+          </div>
+        </div>
+
+        <div class="summary-grid" aria-label="Salary summary">
+          <article class="summary-card"><span>Salary account balance</span><strong id="salaryBalanceMini">₦0</strong><small>Expected salary plan amount</small></article>
+          <article class="summary-card"><span>Split allocation</span><strong id="allocationMini">₦0</strong><small><b id="miniCoverage">0%</b> of monthly salary</small></article>
+          <article class="summary-card"><span>Total in wallets</span><strong id="walletSummaryDashboard">₦0</strong><small>Across saved destinations</small></article>
+          <article class="summary-card"><span>Expected next split run</span><strong id="nextSplitDate">—</strong><small>Preview only · not scheduled</small></article>
+        </div>
+
+        <div class="dashboard-grid">
+          <section class="panel breakdown-panel">
+            <div class="panel-head"><div><span class="eyebrow">SALARY ALLOCATION &amp; CASH FLOW</span><h3>Salary account balance</h3></div><div class="chart-switch" aria-label="Chart range"><span class="cycle-pill" id="frequencyLabel">Monthly</span><button class="active" type="button">Monthly</button><button type="button">Yearly</button></div></div>
+            <div class="salary-chart">
+              <div class="chart-total"><strong id="salaryStat">₦0</strong><span>Plan amount · NGN</span></div>
+              <svg viewBox="0 0 760 180" preserveAspectRatio="none" role="img" aria-label="Illustrative monthly salary allocation chart">
+                <defs><linearGradient id="chartFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#32a6e8" stop-opacity=".25"/><stop offset="1" stop-color="#32a6e8" stop-opacity="0"/></linearGradient></defs>
+                <path class="chart-area" d="M0 128 C45 124 60 104 106 110 S177 119 214 83 S285 88 322 70 S395 93 429 54 S495 76 535 43 S610 51 652 29 S715 47 760 20 L760 180 L0 180Z"/>
+                <path class="chart-line" d="M0 128 C45 124 60 104 106 110 S177 119 214 83 S285 88 322 70 S395 93 429 54 S495 76 535 43 S610 51 652 29 S715 47 760 20"/>
+                <circle cx="535" cy="43" r="6"/>
+              </svg>
+              <div class="chart-months"><span>Jan 25</span><span>Mar 25</span><span>May 25</span><span>Jul 25</span><span>Sep 25</span><span>Nov 25</span></div>
+            </div>
+            <div class="chart-lower">
+              <div class="donut-wrap"><div class="donut" id="donut" role="img" aria-label="Allocation breakdown"><div><strong id="allocatedStat">₦0</strong><small>allocated</small></div></div><div class="legend" id="legend"></div></div>
+              <div class="chart-note"><span class="eyebrow">SALARY PARTITION</span><strong id="heroRemainingCopy">₦0</strong><small>Available after planned allocations</small><div class="progress-label"><span>Plan coverage</span><strong id="coverageLabel">0%</strong></div><div class="progress" role="progressbar" aria-label="Plan coverage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="coverageBar"></i></div></div>
+            </div>
+          </section>
+
+          <section class="panel plan-panel">
+            <div class="panel-head"><div><span class="eyebrow">YOUR RULES</span><h3>Allocation plan</h3></div><button class="icon-btn" id="quickEditBtn" aria-label="Edit allocation plan">✎</button></div>
+            <div id="rulesList" class="rules-list"></div>
+            <div class="balance-row"><span>Remaining after preview</span><strong id="remainingStat">₦0</strong></div>
+            <button class="execute-btn" id="executeBtn">Simulate cycle <span>↗</span></button>
+          </section>
+        </div>
+
+        <section class="panel activity-panel"><div class="panel-head"><div><span class="eyebrow">RECENT ACTIVITY</span><h3>Latest preview activity</h3></div><button class="text-btn" data-view="history">See all history →</button></div><div id="activityList" class="activity-list"></div></section>
+      </section>
+
+      <section id="historyView" class="view hidden">
+        <div class="page-heading"><div><span class="eyebrow">AUDIT TRAIL</span><h2>Transaction history</h2><p>A record of simulated pay-cycle previews. No real money is moved.</p></div><button class="primary-btn" id="historyNewBtn">＋ Create plan</button></div>
+        <div class="panel history-panel"><div class="filter-row"><span id="historySummary">0 executions</span><select id="historyFilter" aria-label="Filter transaction history"><option value="all">All status</option><option value="Simulated">Simulated</option></select></div><div id="fullHistoryList"></div></div>
+      </section>
+
+      <section id="walletsView" class="view hidden">
+        <div class="page-heading"><div><span class="eyebrow">YOUR MONEY, ORGANISED</span><h2>Destinations</h2><p>Review the wallets and beneficiaries attached to your salary plan.</p></div></div>
+
+        <article class="panel receive-account-card" id="paystackFundingCard">
+          <div>
+            <span class="eyebrow">PAYSTACK · TEST MODE</span>
+            <h3>Test your PaySplit funding flow</h3>
+            <p>Make a test payment through Paystack checkout. This records a verified test payment but does not add money to your wallets or move real funds.</p>
+            <form id="paystackFundForm">
+              <label for="paystackAmount">Amount (NGN)</label>
+              <input id="paystackAmount" name="amount" type="number" min="100" max="1000000" step="0.01" placeholder="Enter amount (e.g. 5000)" required>
+              <button class="primary-btn" id="paystackFundButton" type="submit">Fund with Paystack <span>→</span></button>
+              <p id="paystackFundMessage" class="form-hint" role="status" aria-live="polite">Test payments only. Minimum ₦100; maximum ₦1,000,000.</p>
+            </form>
+          </div>
+        </article>
+
+        <article class="panel receive-account-card">
+          <div>
+            <span class="eyebrow">SALARY COLLECTION · DEMO ONLY</span>
+            <h3>Your PaySplit receiving account</h3>
+            <p>Use this sample account to preview where salary deposits would be directed. It is not a live bank account.</p>
+            <small id="collectionAccountName">Loading account name…</small>
+          </div>
+          <div class="account-number-block">
+            <span>ACCOUNT NUMBER</span>
+            <strong id="collectionAccountNumber">Loading…</strong>
+            <button id="copyCollectionAccount" type="button" class="text-btn">Copy number</button>
+          </div>
+        </article>
+
+        <div class="destination-tabs" role="tablist" aria-label="Destinations">
+          <button class="active" type="button" data-destination-tab="wallets">Wallets</button>
+          <button type="button" data-destination-tab="beneficiaries">Beneficiaries</button>
+        </div>
+
+        <section id="walletTab">
+          <div class="wallet-summary-grid">
+            <article class="panel wallet-summary"><span class="eyebrow">TOTAL WALLETS</span><strong id="walletCount">0</strong><small>Your saved destinations</small></article>
+            <article class="panel wallet-summary"><span class="eyebrow">TOTAL BALANCE</span><strong id="walletBalance">₦0</strong><small>Preview balances only</small></article>
+          </div>
+          <section class="panel">
+            <div class="panel-head"><div><span class="eyebrow">SAVED DESTINATIONS</span><h3>Wallet overview</h3></div><button class="primary-btn" id="createWalletBtn" type="button">＋ Create wallet</button></div>
+            <div id="walletList" class="wallet-grid"><div class="empty-state">Loading wallets…</div></div>
+          </section>
+        </section>
+
+        <section id="beneficiaryTab" class="panel hidden">
+          <div class="panel-head"><div><span class="eyebrow">SALARY PLAN CONTACTS</span><h3>All beneficiaries</h3></div><button type="button" class="primary-btn" id="beneficiaryPlanBtn">＋ Edit beneficiaries</button></div>
+          <div id="beneficiaryList" class="beneficiary-list"></div>
+        </section>
+      </section>
+
+      <section id="rulesView" class="view hidden">
+        <div class="page-heading"><div><span class="eyebrow">AUTOMATED ALLOCATION</span><h2>Split rules</h2><p>Review how your salary is divided whenever a pay cycle is previewed.</p></div><button class="primary-btn" id="rulesEditBtn" type="button">Edit rules</button></div>
+        <div class="panel"><div class="panel-head"><div><span class="eyebrow">ACTIVE SALARY PLAN</span><h3 id="rulesPlanName">Your allocation</h3></div><span class="cycle-pill" id="rulesFrequency">Monthly</span></div><div id="splitRulesList" class="rules-list"></div><div class="balance-row"><span>Unallocated balance</span><strong id="rulesRemaining">₦0</strong></div></div>
+        <p class="preview-note">These are preview rules. PaySplit does not currently move real salary funds or make live transfers.</p>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="planDialog">
+    <form method="dialog" id="planForm">
+      <div class="dialog-head"><div><span class="eyebrow">PLAN BUILDER</span><h2>Give your money a route.</h2></div><button type="button" class="close-btn" id="closeDialog" aria-label="Close plan builder">×</button></div>
+      <input type="hidden" id="planId">
+      <label>Plan name<input id="planName" placeholder="My monthly flow" required></label>
+      <div class="form-grid"><label>Monthly salary<input id="salary" type="number" min="1" step="0.01" placeholder="600000" required></label><label>Pay cycle<select id="frequency"><option>Monthly</option><option>Biweekly</option><option>Weekly</option></select></label></div>
+      <div class="form-grid"><label>Main destination<input id="destinationName" placeholder="Everyday account" required></label><label>Destination %<input id="destinationPercentage" type="number" min="0" max="100" step="0.1" placeholder="15"></label></div>
+      <label>Savings<input id="savings" type="number" min="0" step="0.01" placeholder="200000"></label>
+      <div class="beneficiary-heading"><span>Beneficiaries</span><button type="button" class="text-btn" id="addBeneficiary">＋ Add person</button></div>
+      <p class="form-hint">Enter demo recipient bank details. Account numbers shown in this preview are fictional and are never used for transfers.</p>
+      <div id="beneficiaryFields"></div>
+      <div id="formError" class="form-error" role="alert"></div>
+      <button class="primary-btn full-btn" type="submit">Save allocation plan <span>→</span></button>
+    </form>
+  </dialog>
+
+  <dialog id="previewDialog">
+    <div class="dialog-head"><div><span class="eyebrow mint">PREVIEW PAY CYCLE</span><h2>Review the simulation.</h2></div><button type="button" class="close-btn" id="closePreview" aria-label="Close preview">×</button></div>
+    <div id="previewContent"></div>
+    <div class="preview-actions"><button class="ghost-btn" id="cancelPreview" type="button">Not yet</button><button class="execute-btn" id="confirmExecute" type="button">Confirm simulation <span>↗</span></button></div>
+  </dialog>
+
+  <dialog id="walletDialog">
+    <form id="walletForm">
+      <div class="dialog-head"><div><span class="eyebrow">NEW DESTINATION</span><h2>Create a wallet</h2></div><button type="button" class="close-btn" id="closeWalletDialog" aria-label="Close">×</button></div>
+      <label>Wallet name<input id="walletName" required maxlength="80" placeholder="e.g. Emergency fund"></label>
+      <label>Category<select id="walletCategory"><option>Savings</option><option>Emergency</option><option>Rent</option><option>Bills</option><option>Education</option><option>Travel</option><option>Investment</option><option>Other</option></select></label>
+      <label>Target amount (optional)<input id="walletTarget" type="number" min="0" step="0.01" placeholder="0"></label>
+      <div id="walletError" class="form-error" role="alert"></div>
+      <button class="primary-btn full-btn" type="submit">Save wallet →</button>
+    </form>
+  </dialog>
+
+  <dialog id="kycDialog">
+    <div class="dialog-head"><div><span class="eyebrow">ACCOUNT VERIFICATION</span><h2>Complete KYC</h2></div><button type="button" class="close-btn" id="closeKyc" aria-label="Close">×</button></div>
+    <p class="kyc-copy">Verify your identity to complete onboarding. This preview records a simulated verification request only; it does not collect documents or connect to a provider.</p>
+    <div class="kyc-status-card"><span>Verification status</span><strong id="kycStatus">Not started</strong></div>
+    <div class="preview-actions"><button class="ghost-btn" id="cancelKyc" type="button">Not now</button><button class="primary-btn" id="startKyc" type="button">Start verification →</button></div>
+  </dialog>
+
+  <script src="/static/app.js?v=20261214-admin-nav"></script>
+</body>
+</html>
+```
