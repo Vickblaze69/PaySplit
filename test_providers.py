@@ -95,6 +95,24 @@ class PaystackTests(unittest.TestCase):
         with self.assertRaises(ProviderError):
             paystack.verify_payment('PS_abc')
 
+    def test_bank_list_and_account_resolution(self):
+        paystack,http=self.paystack(
+            HttpResult(200,{'status':True,'data':[{'name':'Test Bank','code':'001','active':True}]}),
+            HttpResult(200,{'status':True,'data':{'account_name':'Jane Doe','account_number':'1234567890'}}))
+        self.assertEqual(paystack.list_banks(),[{'name':'Test Bank','code':'001','slug':None}])
+        resolved=paystack.resolve_account(bank_code='001',account_number='1234567890')
+        self.assertEqual(resolved['account_name'],'Jane Doe')
+        self.assertIn('account_number=1234567890',http.calls[1][1])
+
+    def test_transfer_uses_its_durable_reference_and_uncertain_errors_are_not_failed(self):
+        reference='ps_'+'a'*32
+        paystack,http=self.paystack(HttpResult(200,{'status':True,'data':{'status':'success','transfer_code':'TRF_1'}}))
+        result=paystack.transfer(amount_kobo=500,recipient_code='RCP_1',idempotency_key=reference,reason='test')
+        self.assertEqual(result['outcome'],'success')
+        self.assertEqual(http.calls[0][3]['reference'],reference)
+        paystack,_=self.paystack(HttpResult(0,{},'timeout'))
+        self.assertEqual(paystack.transfer(amount_kobo=500,recipient_code='RCP_1',idempotency_key=reference,reason='test')['outcome'],'uncertain')
+
 
 if __name__ == '__main__':
     unittest.main()

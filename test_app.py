@@ -12,6 +12,7 @@ from unittest.mock import patch
 os.environ['PAYSplit_DB'] = os.path.join(tempfile.mkdtemp(), 'paysplit_test.db')
 os.environ['PAYSplit_REQUIRE_AUTH'] = '0'  # Demo fallback is permitted only by explicit test opt-in.
 os.environ['PAYSplit_SEED_DEMO'] = '1'
+os.environ['KYC_ENCRYPTION_KEY'] = 'S0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s='
 os.environ.pop('PAYSplit_ALLOW_SIMULATION_WEBHOOK', None)
 os.environ.pop('PAYSplit_SIMULATION_TOKEN', None)
 SIM_TOKEN = 'local-test-token-0123456789'
@@ -86,7 +87,7 @@ class FakeVerification:
         return providers.IdentityResult('not_found', 'We could not find that NIN. Check the number and try again.')
 
     def check_liveness(self, id_type, id_number, selfie):
-        self.calls.append(('liveness', id_type))
+        self.calls.append(('liveness', id_type, id_number))
         if 'SPOOF' in selfie:
             return providers.LivenessResult('failed', 'The liveness check did not pass.')
         return providers.LivenessResult('passed')
@@ -98,6 +99,9 @@ class FakePayments:
     def __init__(self):
         self.payments = {}  # reference -> what Paystack's verify endpoint would answer
         self.provisioned = 0
+        self.transfer_result = {'outcome':'uncertain','reason':'connection timed out'}
+        self.lookup_result = {'found':None,'reason':'provider still unavailable'}
+        self.transfer_calls = []
 
     def provision_salary_account(self, *, user_id, email, first_name, last_name, phone):
         self.provisioned += 1
@@ -115,6 +119,14 @@ class FakePayments:
             raise providers.ProviderError('Transaction reference not found.')
         return dict(self.payments[reference])
 
+    def list_banks(self): return [{'name':'Test Bank','code':'001'}]
+    def resolve_account(self, *, bank_code, account_number): return {'ok':True,'account_name':'Jane Doe','account_number':account_number}
+    def create_recipient(self, *, name, account_number, bank_code): return {'ok':True,'recipient_code':'RCP_test'}
+    def transfer(self, *, amount_kobo, recipient_code, idempotency_key, reason):
+        self.transfer_calls.append(idempotency_key)
+        return dict(self.transfer_result)
+    def get_transfer(self, idempotency_key): return dict(self.lookup_result)
+
 
 class Base(unittest.TestCase):
     counter = 0
@@ -130,7 +142,8 @@ class Base(unittest.TestCase):
         providers.set_providers(self.verification, self.payments)
         patches = [patch.object(app_module, 'supabase_request', self.supabase),
                    patch.object(app_module, 'supabase_config', lambda: ('https://supabase.example.test', 'publishable')),
-                   patch.dict(os.environ, {'PAYSTACK_SECRET_KEY': TEST_PAYSTACK_KEY})]
+                   patch.dict(os.environ, {'PAYSTACK_SECRET_KEY': TEST_PAYSTACK_KEY,
+                                           'KYC_ENCRYPTION_KEY': 'S0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0s='})]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -327,6 +340,21 @@ class KycTests(Base):
         self.assertEqual(r.status_code, 422)
         self.assertEqual(body(r)['status'], 'Action required')
         self.assertEqual(self.payments.provisioned, 0)
+
+    def test_liveness_uses_the_exact_encrypted_id_and_caps_failed_attempts(self):
+        self.sign_up()
+        self.client.post('/api/kyc/identity', json={'id_type': 'nin', 'id_number': GOOD_NIN})
+        for attempt in range(5):
+            response = self.client.post('/api/kyc/liveness', json={'id_type': 'nin', 'id_number': '99123456789', 'selfie': SELFIE + 'SPOOF'})
+            self.assertEqual(response.status_code, 422)
+            self.assertEqual(body(response)['attempts_left'], max(0, 4-attempt))
+        self.assertEqual(body(response)['status'], 'Pending review')
+        calls_before = len(self.verification.calls)
+        locked = self.client.post('/api/kyc/liveness', json={'id_type': 'nin', 'id_number': GOOD_NIN, 'selfie': SELFIE})
+        self.assertEqual(locked.status_code, 409)
+        self.assertEqual(len(self.verification.calls), calls_before)
+        liveness_ids = [call[2] for call in self.verification.calls if call[0] == 'liveness']
+        self.assertEqual(liveness_ids, [GOOD_NIN] * 5)
 
     def test_salary_account_and_funding_need_kyc(self):
         self.sign_up()
@@ -568,6 +596,20 @@ class PaystackTests(Base):
         self.assertEqual(r.status_code, 200, body(r))
         self.assertEqual(body(self.client.get('/api/transactions'))[0]['status'], 'Successful')
 
+    def test_unrelated_card_charge_for_salary_customer_is_ignored(self):
+        user = self.sign_up()
+        self.verify_identity()
+        code = f"CUS_{user['id']}"
+        self.payments.payments['CARD_1'] = {'id': 9002, 'reference': 'CARD_1', 'status': 'success', 'amount': 60_000_000,
+                                            'currency': 'NGN', 'customer': {'customer_code': code}}
+        raw, headers = self.signed({'event': 'charge.success', 'data': {'id': 9002, 'reference': 'CARD_1', 'channel': 'card', 'customer': {'customer_code': code}}})
+        response = self.client.post('/api/paystack/webhook', data=raw, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(body(response)['ignored'])
+        self.assertEqual(self.client.get('/api/transactions').get_json(), [])
+        with get_db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM payins WHERE reference='CARD_1'").fetchone()[0], 0)
+
     def test_admin_pay_in_only_for_verified_users_with_an_account(self):
         admin = self.sign_up(name='Admin')
         with get_db() as db:
@@ -647,6 +689,47 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(db.execute('SELECT COUNT(*) FROM receipts').fetchone()[0], 1)
         self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
         db.close()
+
+
+class IndependentRulesAndTransferTests(Base):
+    def test_saved_beneficiary_rule_and_provider_settlement(self):
+        user=self.sign_up()
+        self.verify_identity()
+        r=self.client.post('/api/beneficiaries',json={'name':'Jane','category':'family','bank_code':'001','bank_name':'Test Bank','account_number':'1234567890'})
+        self.assertEqual(r.status_code,201,body(r)); beneficiary=body(r)
+        self.assertEqual(beneficiary['account_last4'],'7890')
+        self.assertNotIn('account_number',beneficiary)
+        r=self.client.post('/api/rules',json={'destination_type':'beneficiary','destination_id':beneficiary['id'],'method':'fixed','amount':2,'priority':1})
+        self.assertEqual(r.status_code,201,body(r)); rule=body(r)
+        self.assertEqual(self.client.post(f"/api/rules/{rule['id']}/activate").status_code,200)
+        self.assertEqual(self.simulate_salary(user['email'],1000,'rule-transfer').status_code,201)
+        r=self.client.post('/api/plans',json={'name':'Salary','salary':1000,'savings':0,'destination_percentage':0})
+        self.assertEqual(r.status_code,201,body(r)); pid=body(r)['id']
+        preview=body(self.client.get(f'/api/plans/{pid}/preview'))
+        self.assertTrue(preview['can_run'])
+        self.assertEqual(preview['split']['total_allocated'],2.0)
+        self.assertEqual(self.client.put(f"/api/rules/{rule['id']}",json={'method':'fixed','amount':3}).status_code,200)
+        stale=self.client.post(f'/api/plans/{pid}/execute',json={'plan_version':preview['plan']['plan_version'],'payin_id':preview['payin']['id']})
+        self.assertEqual(stale.status_code,409)
+        preview=body(self.client.get(f'/api/plans/{pid}/preview'))
+        self.assertEqual(preview['split']['total_allocated'],3.0)
+        r=self.client.post(f'/api/plans/{pid}/execute',json={'plan_version':preview['plan']['plan_version'],'payin_id':preview['payin']['id']})
+        self.assertEqual(r.status_code,200,body(r)); self.assertEqual(body(r)['transaction']['status'],'Pending')
+        with patch.dict(os.environ,{'PAYSplit_TRANSFER_SWEEP_SECRET':'x'*32}):
+            r=self.client.post('/api/internal/paystack/transfer-sweep',headers={'Authorization':'Bearer '+'x'*32})
+        self.assertEqual(r.status_code,200,body(r)); self.assertEqual(body(r)['results'][0]['status'],'retrying')
+        self.assertEqual(len(self.payments.transfer_calls),1)
+        with patch.dict(os.environ,{'PAYSplit_TRANSFER_SWEEP_SECRET':'x'*32}):
+            r=self.client.post('/api/internal/paystack/transfer-sweep',headers={'Authorization':'Bearer '+'x'*32})
+        self.assertEqual(body(r)['results'][0]['status'],'retrying')
+        self.assertEqual(len(self.payments.transfer_calls),1)
+        self.payments.lookup_result={'found':True,'status':'success','transfer_code':'TRF_test'}
+        with patch.dict(os.environ,{'PAYSplit_TRANSFER_SWEEP_SECRET':'x'*32}):
+            r=self.client.post('/api/internal/paystack/transfer-sweep',headers={'Authorization':'Bearer '+'x'*32})
+        self.assertEqual(body(r)['results'][0]['status'],'success')
+        self.assertEqual(len(self.payments.transfer_calls),1)
+        with get_db() as db: self.assertEqual(ledger.trial_balance(db),0)
+        self.assertEqual(body(self.client.get('/api/transfers'))[0]['status'],'success')
 
 
 if __name__ == '__main__':
