@@ -106,6 +106,16 @@ class PaymentProvider(Protocol):
 
     def verify_payment(self, reference: str) -> dict: ...
 
+    def list_banks(self) -> list[dict]: ...
+
+    def resolve_account(self, *, bank_code: str, account_number: str) -> dict: ...
+
+    def create_recipient(self, *, name: str, account_number: str, bank_code: str) -> dict: ...
+
+    def transfer(self, *, amount_kobo: int, recipient_code: str, idempotency_key: str, reason: str) -> dict: ...
+
+    def get_transfer(self, idempotency_key: str) -> dict: ...
+
 
 class ProviderError(RuntimeError):
     """The provider could not answer. The message is safe to show a user."""
@@ -250,6 +260,73 @@ class PaystackPayments:
         if not self._ok(result):
             raise ProviderError(message_of(result.body, f"Paystack answered {result.status}."))
         return pick(result.body, "data") or {}
+
+    def list_banks(self) -> list[dict]:
+        result = self._call("GET", "/bank?country=nigeria&currency=NGN&perPage=100")
+        if not self._ok(result):
+            raise ProviderError(message_of(result.body, "Paystack bank list is unavailable."))
+        rows = pick(result.body, "data") or []
+        return sorted([{"name": str(pick(row, "name") or ""), "code": str(pick(row, "code") or ""),
+                        "slug": pick(row, "slug")} for row in rows if isinstance(row, dict)
+                       and pick(row, "active") is not False and pick(row, "code")], key=lambda x: x["name"].casefold())
+
+    def resolve_account(self, *, bank_code: str, account_number: str) -> dict:
+        if not re.fullmatch(r"\d{10}", account_number or "") or not re.fullmatch(r"[A-Za-z0-9_-]{1,30}", bank_code or ""):
+            return {"ok": False, "reason": "Choose a bank and enter a valid 10-digit account number."}
+        from urllib.parse import urlencode
+        query = urlencode({"account_number": account_number, "bank_code": bank_code})
+        result = self._call("GET", "/bank/resolve?" + query)
+        account_name = pick(result.body, "data", "account_name")
+        if not self._ok(result) or not account_name:
+            return {"ok": False, "reason": message_of(result.body, "We could not verify that account.")}
+        return {"ok": True, "account_name": str(account_name),
+                "account_number": str(pick(result.body, "data", "account_number") or account_number)}
+
+    def create_recipient(self, *, name: str, account_number: str, bank_code: str) -> dict:
+        result = self._call("POST", "/transferrecipient", {"type": "nuban", "name": name[:100],
+            "account_number": account_number, "bank_code": bank_code, "currency": "NGN"})
+        code = pick(result.body, "data", "recipient_code")
+        if not self._ok(result) or not code:
+            return {"ok": False, "reason": result.error or message_of(result.body, "Paystack could not save this recipient.")}
+        return {"ok": True, "recipient_code": str(code)}
+
+    def transfer(self, *, amount_kobo: int, recipient_code: str, idempotency_key: str, reason: str) -> dict:
+        if isinstance(amount_kobo, bool) or not isinstance(amount_kobo, int) or amount_kobo <= 0:
+            return {"outcome": "failed", "reason": "Transfer amount is out of range."}
+        if not re.fullmatch(r"[a-z0-9_-]{16,50}", idempotency_key or ""):
+            return {"outcome": "failed", "reason": "Invalid transfer idempotency key."}
+        result = self._call("POST", "/transfer", {"source": "balance", "amount": amount_kobo,
+            "recipient": recipient_code, "reference": idempotency_key, "reason": reason[:100], "currency": "NGN"})
+        transfer_code = pick(result.body, "data", "transfer_code")
+        status = str(pick(result.body, "data", "status") or "").lower()
+        if self._ok(result):
+            if status == "success": return {"outcome": "success", "transfer_code": transfer_code}
+            if status in {"failed", "abandoned", "rejected", "blocked"}:
+                return {"outcome": "failed", "transfer_code": transfer_code, "reason": f"Paystack status: {status}"}
+            return {"outcome": "pending", "transfer_code": transfer_code, "reason": ""}
+        if result.status == 0 or result.status == 429 or result.status >= 500:
+            return {"outcome": "uncertain", "reason": result.error or message_of(result.body, f"Paystack answered {result.status}.")}
+        # A 4xx can still follow an accepted transfer; confirm by the same reference before refunding.
+        lookup = self.get_transfer(idempotency_key)
+        if lookup.get("found"):
+            return {"outcome": lookup.get("status", "pending"), "transfer_code": lookup.get("transfer_code"), "reason": lookup.get("reason", "")}
+        if lookup.get("found") is False:
+            return {"outcome": "failed", "reason": message_of(result.body, f"Paystack answered {result.status}.")}
+        return {"outcome": "uncertain", "reason": "Transfer result is unknown; reconcile before retrying."}
+
+    def get_transfer(self, idempotency_key: str) -> dict:
+        result = self._call("GET", "/transfer/verify/" + idempotency_key)
+        if result.status == 404 or (result.status == 400 and "not found" in message_of(result.body, "").lower()):
+            return {"found": False}
+        if not self._ok(result):
+            return {"found": None, "reason": result.error or message_of(result.body, f"Paystack answered {result.status}.")}
+        status = str(pick(result.body, "data", "status") or "pending").lower()
+        if status not in {"success", "reversed", "failed", "abandoned", "rejected", "blocked"}:
+            status = "pending"
+        elif status in {"abandoned", "rejected", "blocked"}:
+            status = "failed"
+        return {"found": True, "status": status, "transfer_code": pick(result.body, "data", "transfer_code"),
+                "reason": pick(result.body, "data", "reason")}
 
 
 # ---------------------------------------------------------------- wiring

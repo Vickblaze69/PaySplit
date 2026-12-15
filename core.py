@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import sqlite3
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -152,6 +153,39 @@ def plan_rules(plan: dict) -> list[SplitRule]:
         rules.append(SplitRule(f"beneficiary:{i}", b["name"], "beneficiary", b["account_number"] or _slug(b["name"]),
                                "fixed", b["amount_kobo"], b["priority"], 2 + i))
     return rules
+
+
+def rules_for_user(db: sqlite3.Connection, user_id: int, plan: dict) -> list[SplitRule]:
+    """Use independently activated rules when present; retain legacy plan rules otherwise."""
+    rows = db.execute(
+        "SELECT r.*, w.name AS wallet_name, b.name AS beneficiary_name FROM split_rules r "
+        "LEFT JOIN wallets w ON w.id=r.wallet_id LEFT JOIN beneficiaries b ON b.id=r.beneficiary_id "
+        "WHERE r.user_id=? ORDER BY r.priority,r.created_at,r.id", (user_id,)
+    ).fetchall()
+    if not rows:
+        return plan_rules(plan)
+    rules = []
+    for order, row in enumerate(r for r in rows if r["status"] == "active"):
+        kind = row["destination_type"]
+        destination_id = row["beneficiary_id"] if kind == "beneficiary" else row["wallet_id"]
+        rules.append(SplitRule(
+            rule_id=f"splitrule:{row['id']}", name=row["name"] or row["beneficiary_name"] or row["wallet_name"],
+            destination_type=kind, destination_ref=f"{kind}:{destination_id}", method=row["method"],
+            value=row["amount_kobo"] if row["method"] == "fixed" else row["percent_bps"],
+            priority=row["priority"], created_order=order,
+        ))
+    return rules
+
+
+def plan_version_for_user(db: sqlite3.Connection, user_id: int, plan_row: sqlite3.Row) -> str:
+    """Hash the plan plus every active normalized rule for Run Now revalidation."""
+    base = plan_view(plan_row)["plan_version"]
+    rows = db.execute(
+        "SELECT id,name,destination_type,wallet_id,beneficiary_id,method,amount_kobo,percent_bps,priority,status,updated_at "
+        "FROM split_rules WHERE user_id=? ORDER BY priority,created_at,id", (user_id,)
+    ).fetchall()
+    rules = [dict(row) for row in rows]
+    return sha256(json.dumps([base, rules], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def plan_from_row(row: sqlite3.Row) -> dict:
@@ -368,22 +402,50 @@ def run_split(db: sqlite3.Connection, user_id: int, plan_row: sqlite3.Row, payin
     # Only money still sitting in the salary account can be allocated.
     available = min(salary, max(0, ledger.balance(db, ledger.salary_account(user_id))))
     try:
-        split = plan_split(salary, plan_rules(plan), available)
+        active_rules = rules_for_user(db, user_id, plan)
+        split = plan_split(salary, active_rules, available)
     except SplitRuleError as exc:
         raise DomainError(str(exc))
     items = allocation_items(split)
+    tracked_transfers = any(a.destination_type == "beneficiary" and a.outcome == "allocated" and a.rule_id.startswith("splitrule:")
+                            for a in split.allocations)
     for item in items:
         if item["kind"] == "beneficiary" and item["outcome"] == "allocated":
-            item["payout_status"] = "Awaiting payout"
+            item["payout_status"] = "Pending" if item["rule_id"].startswith("splitrule:") else "Awaiting payout"
     ts = now_iso()
     try:
         tid = db.execute(
             "INSERT INTO transactions(user_id,plan_id,payin_id,reference,trigger,cycle_key,plan_name,salary_kobo,available_kobo,"
             "total_allocated_kobo,remaining_kobo,breakdown_json,status,executed_at) VALUES(?,?,?,?,?,NULL,?,?,?,?,?,?,?,?)",
             (user_id, plan["id"], payin_id, f"split:payin:{payin_id}", trigger, plan["name"], salary, split.available_kobo,
-             split.total_allocated_kobo, split.remainder_kobo, json.dumps(items), split.status, ts)).lastrowid
+             split.total_allocated_kobo, split.remainder_kobo, json.dumps(items), "Pending" if tracked_transfers else split.status, ts)).lastrowid
     except sqlite3.IntegrityError:
         raise DomainError("This salary payment has already been split.", 409)
+
+    # Durable allocation snapshots preserve a run's original destinations and amounts.
+    for a in split.allocations:
+        beneficiary_id = None
+        if a.destination_type == "beneficiary" and a.rule_id.startswith("splitrule:"):
+            try: beneficiary_id = int(a.destination_ref.split(":", 1)[1])
+            except (IndexError, ValueError): beneficiary_id = None
+        allocation_status = "skipped" if a.outcome == "skipped" else ("pending" if a.destination_type == "beneficiary" else "successful")
+        alloc_id = db.execute(
+            "INSERT INTO split_allocations(transaction_id,user_id,position,rule_id,destination_type,destination_name,beneficiary_id,"
+            "requested_kobo,available_kobo,allocated_kobo,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (tid,user_id,a.position,a.rule_id,a.destination_type,a.name,beneficiary_id,a.requested_kobo,a.available_kobo,
+             a.allocated_kobo,allocation_status,ts)).lastrowid
+        if beneficiary_id is not None and a.outcome == "allocated":
+            beneficiary = db.execute("SELECT recipient_code FROM beneficiaries WHERE id=? AND user_id=? AND archived_at IS NULL",
+                                      (beneficiary_id,user_id)).fetchone()
+            if not beneficiary:
+                raise DomainError("An active split rule refers to an unavailable beneficiary.",409)
+            item = next((x for x in items if x["rule_id"] == a.rule_id), None)
+            if item is not None: item["payout_status"] = "Pending"
+            db.execute(
+                "INSERT INTO transfers(user_id,allocation_id,beneficiary_id,provider,attempt,idempotency_key,amount_kobo,recipient_code,status,created_at)"
+                " VALUES(?,?,?,'paystack',1,?,?,?,'pending',?)",
+                (user_id,alloc_id,beneficiary_id,"ps_"+secrets.token_hex(16),a.allocated_kobo,beneficiary["recipient_code"],ts))
+    db.execute("UPDATE transactions SET breakdown_json=? WHERE id=?",(json.dumps(items),tid))
 
     postings: list[ledger.Posting] = []
     for a in split.allocations:

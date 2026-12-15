@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
@@ -112,7 +112,9 @@ CREATE TABLE IF NOT EXISTS kyc_profiles(
   reference TEXT,
   id_type TEXT,
   id_last4 TEXT,
+  id_encrypted TEXT,
   identity_passed INTEGER NOT NULL DEFAULT 0,
+  liveness_attempts INTEGER NOT NULL DEFAULT 0 CHECK(liveness_attempts >= 0),
   message TEXT,
   updated_at TEXT NOT NULL,
   FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -139,6 +141,47 @@ CREATE TABLE IF NOT EXISTS wallets(
   created_at TEXT NOT NULL,
   FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS beneficiaries(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'personal',
+  bank_code TEXT NOT NULL,
+  bank_name TEXT NOT NULL,
+  account_number TEXT NOT NULL CHECK(length(account_number)=10),
+  account_name TEXT NOT NULL,
+  recipient_code TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  archived_at TEXT,
+  UNIQUE(user_id,account_number),
+  UNIQUE(id,user_id),
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS split_rules(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  destination_type TEXT NOT NULL CHECK(destination_type IN ('wallet','beneficiary')),
+  wallet_id INTEGER,
+  beneficiary_id INTEGER,
+  method TEXT NOT NULL CHECK(method IN ('fixed','percentage')),
+  amount_kobo INTEGER,
+  percent_bps INTEGER,
+  priority INTEGER NOT NULL CHECK(priority BETWEEN 1 AND 10),
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','active','paused')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY(wallet_id) REFERENCES wallets(id) ON DELETE RESTRICT,
+  FOREIGN KEY(beneficiary_id) REFERENCES beneficiaries(id) ON DELETE RESTRICT,
+  CHECK((destination_type='wallet' AND wallet_id IS NOT NULL AND beneficiary_id IS NULL) OR
+        (destination_type='beneficiary' AND beneficiary_id IS NOT NULL AND wallet_id IS NULL)),
+  CHECK((method='fixed' AND amount_kobo>0 AND percent_bps IS NULL) OR
+        (method='percentage' AND percent_bps BETWEEN 1 AND 10000 AND amount_kobo IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rule_wallet_once ON split_rules(user_id,wallet_id) WHERE wallet_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rule_beneficiary_once ON split_rules(user_id,beneficiary_id) WHERE beneficiary_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_rules_user_status_priority ON split_rules(user_id,status,priority,created_at);
 CREATE TABLE IF NOT EXISTS notifications(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL,
@@ -168,6 +211,50 @@ CREATE TABLE IF NOT EXISTS receipts(
   FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
   FOREIGN KEY(transaction_id) REFERENCES transactions(id) ON DELETE RESTRICT
 );
+CREATE TABLE IF NOT EXISTS split_allocations(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  transaction_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  position INTEGER NOT NULL,
+  rule_id TEXT NOT NULL,
+  destination_type TEXT NOT NULL,
+  destination_name TEXT NOT NULL,
+  beneficiary_id INTEGER,
+  requested_kobo INTEGER NOT NULL CHECK(requested_kobo>=0),
+  available_kobo INTEGER NOT NULL CHECK(available_kobo>=0),
+  allocated_kobo INTEGER NOT NULL CHECK(allocated_kobo>=0),
+  status TEXT NOT NULL CHECK(status IN ('skipped','pending','successful','failed')),
+  created_at TEXT NOT NULL,
+  UNIQUE(transaction_id,position),
+  UNIQUE(id,user_id),
+  FOREIGN KEY(transaction_id) REFERENCES transactions(id) ON DELETE RESTRICT,
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY(beneficiary_id,user_id) REFERENCES beneficiaries(id,user_id) ON DELETE RESTRICT
+);
+CREATE TABLE IF NOT EXISTS transfers(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  allocation_id INTEGER NOT NULL,
+  beneficiary_id INTEGER NOT NULL,
+  provider TEXT NOT NULL DEFAULT 'paystack',
+  attempt INTEGER NOT NULL DEFAULT 1 CHECK(attempt>=1),
+  idempotency_key TEXT NOT NULL UNIQUE,
+  amount_kobo INTEGER NOT NULL CHECK(amount_kobo>0),
+  recipient_code TEXT,
+  provider_transfer_code TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','retrying','success','failed','reversed')),
+  failure_reason TEXT,
+  request_count INTEGER NOT NULL DEFAULT 0 CHECK(request_count>=0),
+  last_requested_at TEXT,
+  settled_at TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(allocation_id,attempt),
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY(allocation_id,user_id) REFERENCES split_allocations(id,user_id) ON DELETE RESTRICT,
+  FOREIGN KEY(beneficiary_id,user_id) REFERENCES beneficiaries(id,user_id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_transfers_status ON transfers(status,created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_transfer_one_live ON transfers(allocation_id) WHERE status IN ('pending','retrying','success');
 CREATE TABLE IF NOT EXISTS webhook_events(
   provider TEXT NOT NULL,
   event_id TEXT NOT NULL,
@@ -307,6 +394,11 @@ def migrate(db: sqlite3.Connection) -> None:
             _upgrade_from_float_layout(db)
         else:
             run_script(db, SCHEMA)
+        kyc_columns = _columns(db, "kyc_profiles")
+        if "id_encrypted" not in kyc_columns:
+            db.execute("ALTER TABLE kyc_profiles ADD COLUMN id_encrypted TEXT")
+        if "liveness_attempts" not in kyc_columns:
+            db.execute("ALTER TABLE kyc_profiles ADD COLUMN liveness_attempts INTEGER NOT NULL DEFAULT 0 CHECK(liveness_attempts >= 0)")
         db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         problems = db.execute("PRAGMA foreign_key_check").fetchall()
         if problems:

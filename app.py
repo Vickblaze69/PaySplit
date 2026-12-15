@@ -14,6 +14,8 @@ import core
 import ledger
 import providers
 import storage
+import security
+import transfers as transfer_service
 from core import DomainError, money_label, naira, notify, now_iso
 from money import to_cents
 
@@ -23,7 +25,7 @@ try:
     load_dotenv(BASE_DIR / '.env')
 except ImportError:
     pass
-DATA_DIR=BASE_DIR/'data'
+DATA_DIR=Path(os.environ.get('PAYSplit_DATA_DIR') or (Path('/tmp')/'paysplit' if os.environ.get('VERCEL') else BASE_DIR/'data'))
 DB_PATH=Path(os.environ.get('PAYSplit_DB', DATA_DIR/'paysplit.db'))
 app=Flask(__name__)
 app.secret_key=os.environ.get('PAYSplit_SECRET_KEY') or secrets.token_urlsafe(48)
@@ -53,7 +55,7 @@ def supabase_request(path, payload=None, *, access_token=None, method='POST'):
         raise RuntimeError('Supabase could not be reached. Try again.')
 
 def get_db():
-    DATA_DIR.mkdir(parents=True,exist_ok=True)
+    DB_PATH.parent.mkdir(parents=True,exist_ok=True)
     db=sqlite3.connect(DB_PATH,timeout=15); db.row_factory=sqlite3.Row
     db.execute('PRAGMA foreign_keys=ON'); db.execute('PRAGMA busy_timeout=15000')
     from flask import has_app_context
@@ -428,11 +430,12 @@ def payin_view(p):
 def preview(db,u,pid):
     row=owned_plan(db,pid,u['id'])
     if not row: return err('Plan not found',404)
-    plan=core.plan_view(row); payin=core.next_unsplit_payin(db,u['id']); kyc=core.kyc_status(db,u['id'])
+    plan=core.plan_view(row); plan['plan_version']=core.plan_version_for_user(db,u['id'],row)
+    payin=core.next_unsplit_payin(db,u['id']); kyc=core.kyc_status(db,u['id'])
     out={'mode':'preview','plan':plan,'kyc_status':kyc,'payin':payin_view(payin) if payin else None,'previewed_at':now_iso()}
     if payin:
         salary=payin['amount_kobo']; available=min(salary,max(0,ledger.balance(db,ledger.salary_account(u['id']))))
-        split=core.plan_split(salary,core.plan_rules(core.plan_from_row(row)),available)
+        split=core.plan_split(salary,core.rules_for_user(db,u['id'],core.plan_from_row(row)),available)
         out['split']={'salary':naira(salary),'available':naira(available),'total_allocated':naira(split.total_allocated_kobo),'remaining_balance':naira(split.remainder_kobo),'status':split.status,'items':core.allocation_items(split)}
     if kyc!='Approved': out.update(can_run=False,blocked_reason='Verify your identity before you run a split.')
     elif not payin: out.update(can_run=False,blocked_reason='There is no confirmed salary payment waiting to be split. Splits run on money that has actually arrived.')
@@ -446,7 +449,7 @@ def execute(db,u,pid):
     if not row: return err('Plan not found',404)
     if not p.get('plan_version') or not p.get('payin_id'): return err('Preview this plan first, then confirm the run from the preview.',400)
     core.require_verified(db,u['id'],'run a split')
-    if p['plan_version']!=core.plan_view(row)['plan_version']: return err('This plan changed after preview. Preview it again before running it.',409)
+    if p['plan_version']!=core.plan_version_for_user(db,u['id'],row): return err('This plan or one of its active rules changed after preview. Preview it again before running it.',409)
     payin=core.next_unsplit_payin(db,u['id'])
     if not payin: return err('There is no confirmed salary payment waiting to be split.',409)
     if str(p['payin_id'])!=str(payin['id']): return err('The salary payment changed after preview. Preview it again.',409)
@@ -482,7 +485,8 @@ def kyc_view(db,uid):
     r=db.execute('SELECT * FROM kyc_profiles WHERE user_id=?',(uid,)).fetchone()
     if not r: return {'status':'Not started','identity_passed':False,'next_step':'identity'}
     status=r['status']; step='done' if status=='Approved' else ('selfie' if r['identity_passed'] else 'identity')
-    return {'status':status,'provider':r['provider'],'id_type':r['id_type'],'id_last4':r['id_last4'],'identity_passed':bool(r['identity_passed']),'message':r['message'],'updated_at':r['updated_at'],'next_step':step}
+    attempts=int(r['liveness_attempts'] or 0)
+    return {'status':status,'provider':r['provider'],'id_type':r['id_type'],'id_last4':r['id_last4'],'identity_passed':bool(r['identity_passed']),'liveness_attempts':attempts,'attempts_left':max(0,5-attempts),'message':r['message'],'updated_at':r['updated_at'],'next_step':step}
 
 def clean_id(p):
     id_type=str(p.get('id_type') or '').strip().lower(); id_number=''.join(ch for ch in str(p.get('id_number') or '') if ch.isdigit())
@@ -497,8 +501,10 @@ def kyc(db,u): return jsonify(kyc_view(db,u['id']))
 @app.post('/api/kyc/identity')
 @api_route()
 def kyc_identity(db,u):
-    """Step 1: look up the NIN or BVN. The full number is never stored; only its type and last 4 digits."""
+    """Step 1: look up the NIN/BVN and keep it encrypted for the exact selfie match."""
     if core.kyc_status(db,u['id'])=='Approved': return err('Your identity is already verified.',409)
+    previous=db.execute('SELECT status FROM kyc_profiles WHERE user_id=?',(u['id'],)).fetchone()
+    if previous and previous['status']=='Pending review': return err('Your identity check is pending manual review.',409)
     id_type,id_number=clean_id(json_body())
     provider=providers.verification_provider()
     result=provider.check_identity(id_type,id_number)
@@ -506,7 +512,9 @@ def kyc_identity(db,u):
     if result.outcome=='not_found':
         core.set_kyc(db,u['id'],status='Action required',provider=provider.name,id_type=id_type,id_last4=id_number[-4:],identity_passed=0,message=result.message)
         return jsonify(kyc_view(db,u['id'])),422
-    core.set_kyc(db,u['id'],status='In progress',provider=provider.name,reference=result.reference,id_type=id_type,id_last4=id_number[-4:],identity_passed=1,message='Number confirmed. Take a selfie to finish.')
+    try: encrypted=security.seal_identifier(id_number)
+    except security.EncryptionConfigurationError as exc: return err(str(exc),503)
+    core.set_kyc(db,u['id'],status='In progress',provider=provider.name,reference=result.reference,id_type=id_type,id_last4=id_number[-4:],id_encrypted=encrypted,liveness_attempts=0,identity_passed=1,message='Number confirmed. Take a selfie to finish.')
     return jsonify(kyc_view(db,u['id']))
 
 @app.post('/api/kyc/liveness')
@@ -514,17 +522,22 @@ def kyc_identity(db,u):
 def kyc_liveness(db,u):
     """Step 2: a live selfie that must match the ID record. Approval is what unlocks splits and the salary account."""
     p=json_body(); row=db.execute('SELECT * FROM kyc_profiles WHERE user_id=?',(u['id'],)).fetchone()
-    if not row or not row['identity_passed']: return err('Confirm your NIN or BVN first.',409)
+    if not row or not row['identity_passed'] or not row['id_encrypted']: return err('Confirm your NIN or BVN again before taking a selfie.',409)
     if row['status']=='Approved': return err('Your identity is already verified.',409)
-    id_type,id_number=clean_id(p)
-    if id_type!=row['id_type'] or id_number[-4:]!=row['id_last4']: return err('Use the same NIN or BVN you confirmed in step 1.',409)
+    if row['status']=='Pending review' or int(row['liveness_attempts'] or 0)>=5: return err('Your identity check is pending manual review.',409)
+    try: id_number=security.open_identifier(row['id_encrypted'])
+    except security.EncryptionConfigurationError as exc: return err(str(exc),503)
+    id_type=row['id_type']
     provider=providers.verification_provider()
     result=provider.check_liveness(id_type,id_number,str(p.get('selfie') or ''))
     if result.outcome=='error': return err(result.message,502)
     if result.outcome=='failed':
-        core.set_kyc(db,u['id'],status='Action required',message=result.message)
+        attempts=int(row['liveness_attempts'] or 0)+1
+        status='Pending review' if attempts>=5 else 'Action required'
+        message='Five selfie attempts used. Your identity check is pending manual review.' if attempts>=5 else result.message
+        core.set_kyc(db,u['id'],status=status,liveness_attempts=attempts,message=message)
         return jsonify(kyc_view(db,u['id'])),422
-    core.set_kyc(db,u['id'],status='Approved',message=None)
+    core.set_kyc(db,u['id'],status='Approved',id_encrypted=None,message=None)
     notify(db,u['id'],'kyc','Identity verified','You can now receive your salary into PaySplit and run splits.',f"kyc-approved:{u['id']}")
     out=kyc_view(db,u['id']); out['salary_account']=provision_salary_account(db,u)
     return jsonify(out)
@@ -603,6 +616,7 @@ def paystack_webhook():
             except sqlite3.IntegrityError: return jsonify({'ok':True,'duplicate':True})
             if kind=='charge.success': return jsonify({'ok':True,**handle_charge_success(db,data)})
             if kind in ('dedicatedaccount.assign.success','dedicatedaccount.assign.failed'): return jsonify({'ok':True,**handle_account_assignment(db,kind,data)})
+            if kind in ('transfer.success','transfer.failed','transfer.reversed'): return jsonify({'ok':True,**transfer_service.handle_event(db,kind,data)})
             return jsonify({'ok':True,'ignored':True})
     except DomainError as exc:
         app.logger.warning('Paystack webhook rejected: %s',exc); return err(str(exc),exc.status)
@@ -621,6 +635,7 @@ def handle_charge_success(db,data):
         if payin['status']=='Confirmed': return {'duplicate':True}
         return core.confirm_payin(db,payin,providers.payment_provider().verify_payment(reference))
     # A bank transfer into a user's dedicated salary account has no pay-in row yet.
+    if str(data.get('channel') or '')!='dedicated_nuban': return {'ignored':True,'reason':'not_a_dedicated_account_deposit'}
     code=str((data.get('customer') or {}).get('customer_code') or '')
     account=db.execute("SELECT * FROM collection_accounts WHERE provider_customer_code=? AND provider='paystack'",(code,)).fetchone() if code else None
     if not account: return {'ignored':True}
@@ -801,6 +816,181 @@ def wallet_create(db,u):
         except ValueError as exc: return err(str(exc))
     wid=db.execute('INSERT INTO wallets(user_id,name,category,target_kobo,created_at) VALUES(?,?,?,?,?)',(u['id'],name,category,target,now_iso())).lastrowid
     return jsonify(wallet_view(db,u['id'],db.execute('SELECT * FROM wallets WHERE id=?',(wid,)).fetchone())),201
+
+def beneficiary_view(row):
+    return {'id':row['id'],'name':row['name'],'category':row['category'],'bank_name':row['bank_name'],
+            'account_name':row['account_name'],'account_last4':row['account_number'][-4:],
+            'created_at':row['created_at'],'archived':bool(row['archived_at'])}
+
+@app.get('/api/paystack/banks')
+@api_route()
+def paystack_banks(db,u):
+    try: return jsonify(providers.payment_provider().list_banks())
+    except providers.ProviderError as exc: return err(str(exc),502)
+
+@app.post('/api/paystack/resolve-account')
+@api_route()
+def paystack_resolve_account(db,u):
+    p=json_body(); number=str(p.get('account_number') or '').strip(); bank=str(p.get('bank_code') or '').strip()
+    if not number.isascii() or not number.isdigit() or len(number)!=10: return err('Enter a valid 10-digit account number.')
+    if not bank: return err('Choose a bank.')
+    try: result=providers.payment_provider().resolve_account(bank_code=bank,account_number=number)
+    except providers.ProviderError as exc: return err(str(exc),502)
+    return (jsonify(result),200) if result.get('ok') else (jsonify(result),422)
+
+@app.get('/api/beneficiaries')
+@api_route()
+def beneficiary_list(db,u):
+    rows=db.execute('SELECT * FROM beneficiaries WHERE user_id=? AND archived_at IS NULL ORDER BY created_at,id',(u['id'],)).fetchall()
+    return jsonify([beneficiary_view(r) for r in rows])
+
+@app.post('/api/beneficiaries')
+@api_route()
+def beneficiary_create(db,u):
+    p=json_body(); name=str(p.get('name') or '').strip(); category=str(p.get('category') or 'personal').strip()[:40]
+    bank_code=str(p.get('bank_code') or '').strip(); bank_name=str(p.get('bank_name') or '').strip()[:80]
+    account_number=str(p.get('account_number') or '').strip()
+    if not name or len(name)>80: return err('Beneficiary name is required (maximum 80 characters).')
+    if not account_number.isascii() or not account_number.isdigit() or len(account_number)!=10: return err('Enter a valid 10-digit account number.')
+    if not bank_code or not bank_name: return err('Choose a verified bank.')
+    if db.execute('SELECT 1 FROM beneficiaries WHERE user_id=? AND account_number=? AND archived_at IS NULL',(u['id'],account_number)).fetchone(): return err('This bank account is already saved.',409)
+    try:
+        resolved=providers.payment_provider().resolve_account(bank_code=bank_code,account_number=account_number)
+        if not resolved.get('ok'): return err(resolved.get('reason') or 'Bank account could not be verified.',422)
+        created=providers.payment_provider().create_recipient(name=name,account_number=account_number,bank_code=bank_code)
+    except providers.ProviderError as exc: return err(str(exc),502)
+    if not created.get('ok') or not created.get('recipient_code'): return err(created.get('reason') or 'Paystack could not save this recipient.',502)
+    if db.execute('SELECT COUNT(*) FROM beneficiaries WHERE user_id=? AND archived_at IS NULL',(u['id'],)).fetchone()[0]>=core.MAX_BENEFICIARIES: return err('You have reached the saved-beneficiary limit.',409)
+    bid=db.execute('INSERT INTO beneficiaries(user_id,name,category,bank_code,bank_name,account_number,account_name,recipient_code,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+        (u['id'],name,category,bank_code,bank_name,account_number,str(resolved.get('account_name') or name)[:100],created['recipient_code'],now_iso())).lastrowid
+    return jsonify(beneficiary_view(db.execute('SELECT * FROM beneficiaries WHERE id=?',(bid,)).fetchone())),201
+
+def rule_view(row):
+    return {'id':row['id'],'name':row['name'],'destination_type':row['destination_type'],'wallet_id':row['wallet_id'],
+            'beneficiary_id':row['beneficiary_id'],'method':row['method'],'amount_kobo':row['amount_kobo'],
+            'percent_bps':row['percent_bps'],'priority':row['priority'],'status':row['status'],
+            'created_at':row['created_at'],'updated_at':row['updated_at']}
+
+@app.get('/api/rules')
+@api_route()
+def rule_list(db,u):
+    rows=db.execute('SELECT * FROM split_rules WHERE user_id=? ORDER BY priority,created_at,id',(u['id'],)).fetchall()
+    return jsonify([rule_view(r) for r in rows])
+
+@app.put('/api/rules/<int:rid>')
+@api_route()
+def rule_update(db,u,rid):
+    row=db.execute('SELECT * FROM split_rules WHERE id=? AND user_id=?',(rid,u['id'])).fetchone()
+    if not row: return err('Rule not found.',404)
+    p=json_body(); method=str(p.get('method') or row['method'])
+    if method not in ('fixed','percentage'): return err('Choose a valid allocation method.')
+    try:
+        priority=core._priority(p.get('priority',row['priority']),5,'rule')
+        amount=to_cents(p.get('amount'),'Amount',allow_zero=False) if method=='fixed' else None
+        bps=core.percentage_to_basis_points(p.get('percentage'),'Percentage') if method=='percentage' else None
+    except (ValueError,DomainError) as exc: return err(str(exc))
+    if row['status']=='active' and method=='percentage':
+        active=db.execute("SELECT COALESCE(SUM(percent_bps),0) FROM split_rules WHERE user_id=? AND status='active' AND method='percentage' AND id!=?",(u['id'],rid)).fetchone()[0]
+        if active+bps>10000: return err('Active percentage rules cannot exceed 100%.',409)
+    name=str(p.get('name') or row['name']).strip()[:80]
+    db.execute('UPDATE split_rules SET name=?,method=?,amount_kobo=?,percent_bps=?,priority=?,updated_at=? WHERE id=? AND user_id=?',
+        (name,method,amount,bps,priority,now_iso(),rid,u['id']))
+    return jsonify(rule_view(db.execute('SELECT * FROM split_rules WHERE id=?',(rid,)).fetchone()))
+
+@app.delete('/api/rules/<int:rid>')
+@api_route()
+def rule_delete(db,u,rid):
+    row=db.execute('SELECT id FROM split_rules WHERE id=? AND user_id=?',(rid,u['id'])).fetchone()
+    if not row: return err('Rule not found.',404)
+    db.execute('DELETE FROM split_rules WHERE id=? AND user_id=?',(rid,u['id']))
+    return jsonify({'deleted':True,'id':rid})
+
+@app.delete('/api/beneficiaries/<int:bid>')
+@api_route()
+def beneficiary_archive(db,u,bid):
+    row=db.execute('SELECT id FROM beneficiaries WHERE id=? AND user_id=? AND archived_at IS NULL',(bid,u['id'])).fetchone()
+    if not row: return err('Beneficiary not found.',404)
+    if db.execute("SELECT 1 FROM split_rules WHERE user_id=? AND beneficiary_id=? AND status='active'",(u['id'],bid)).fetchone():
+        return err('Pause this beneficiary’s active split rule before archiving.',409)
+    db.execute('UPDATE beneficiaries SET archived_at=? WHERE id=? AND user_id=?',(now_iso(),bid,u['id']))
+    return jsonify({'archived':True,'id':bid})
+
+@app.post('/api/rules')
+@api_route()
+def rule_create(db,u):
+    p=json_body(); kind=str(p.get('destination_type') or ''); method=str(p.get('method') or '')
+    if kind not in ('wallet','beneficiary') or method not in ('fixed','percentage'): return err('Choose a valid destination and allocation method.')
+    try: dest_id=int(p.get('destination_id')); priority=core._priority(p.get('priority'),5,'rule')
+    except (ValueError,TypeError,DomainError) as exc: return err(str(exc) or 'Choose a valid destination.')
+    if kind=='wallet': dest=db.execute('SELECT * FROM wallets WHERE id=? AND user_id=?',(dest_id,u['id'])).fetchone()
+    else: dest=db.execute('SELECT * FROM beneficiaries WHERE id=? AND user_id=? AND archived_at IS NULL',(dest_id,u['id'])).fetchone()
+    if not dest: return err('Destination not found.',404)
+    name=str(p.get('name') or dest['name']).strip()[:80]
+    amount=bps=None
+    try:
+        if method=='fixed': amount=to_cents(p.get('amount'),'Amount',allow_zero=False)
+        else: bps=core.percentage_to_basis_points(p.get('percentage'),'Percentage')
+    except (ValueError,AttributeError) as exc: return err(str(exc))
+    ts=now_iso()
+    try:
+        rid=db.execute('INSERT INTO split_rules(user_id,name,destination_type,wallet_id,beneficiary_id,method,amount_kobo,percent_bps,priority,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,? ,\'draft\',?,?)',
+            (u['id'],name,kind,dest_id if kind=='wallet' else None,dest_id if kind=='beneficiary' else None,method,amount,bps,priority,ts,ts)).lastrowid
+    except sqlite3.IntegrityError: return err('A rule already exists for this destination.',409)
+    return jsonify(rule_view(db.execute('SELECT * FROM split_rules WHERE id=?',(rid,)).fetchone())),201
+
+@app.post('/api/rules/<int:rid>/activate')
+@api_route()
+def rule_activate(db,u,rid):
+    core.require_verified(db,u['id'],'activate a split rule')
+    row=db.execute('SELECT * FROM split_rules WHERE id=? AND user_id=?',(rid,u['id'])).fetchone()
+    if not row: return err('Rule not found.',404)
+    if row['method']=='percentage':
+        active=db.execute("SELECT COALESCE(SUM(percent_bps),0) FROM split_rules WHERE user_id=? AND status='active' AND method='percentage' AND id!=?",(u['id'],rid)).fetchone()[0]
+        if active+row['percent_bps']>10000: return err('Active percentage rules cannot exceed 100%.',409)
+    ts=now_iso(); db.execute("UPDATE split_rules SET status='active',updated_at=? WHERE id=? AND user_id=?",(ts,rid,u['id']))
+    return jsonify(rule_view(db.execute('SELECT * FROM split_rules WHERE id=?',(rid,)).fetchone()))
+
+@app.post('/api/rules/<int:rid>/pause')
+@api_route()
+def rule_pause(db,u,rid):
+    row=db.execute('SELECT * FROM split_rules WHERE id=? AND user_id=?',(rid,u['id'])).fetchone()
+    if not row: return err('Rule not found.',404)
+    db.execute("UPDATE split_rules SET status='paused',updated_at=? WHERE id=? AND user_id=?",(now_iso(),rid,u['id']))
+    return jsonify(rule_view(db.execute('SELECT * FROM split_rules WHERE id=?',(rid,)).fetchone()))
+
+@app.get('/api/transfers')
+@api_route()
+def transfer_list(db,u):
+    rows=db.execute('SELECT t.*,b.name AS beneficiary_name,b.bank_name,a.transaction_id FROM transfers t JOIN beneficiaries b ON b.id=t.beneficiary_id JOIN split_allocations a ON a.id=t.allocation_id WHERE t.user_id=? ORDER BY t.created_at DESC,t.id DESC',(u['id'],)).fetchall()
+    return jsonify([{'id':r['id'],'transaction_id':r['transaction_id'],'beneficiary_name':r['beneficiary_name'],'bank_name':r['bank_name'],
+        'attempt':r['attempt'],'amount_kobo':r['amount_kobo'],'status':r['status'],'failure_reason':r['failure_reason'],
+        'created_at':r['created_at'],'settled_at':r['settled_at']} for r in rows])
+
+@app.post('/api/transfers/<int:tid>/retry')
+@api_route()
+def transfer_retry(db,u,tid):
+    core.require_verified(db,u['id'],'retry a beneficiary payout')
+    try: new_id=transfer_service.create_retry(db,u['id'],tid)
+    except ValueError as exc: return err(str(exc),409 if 'low' not in str(exc) else 422)
+    return jsonify({'id':new_id,'status':'pending'}),201
+
+@app.post('/api/internal/paystack/transfer-sweep')
+def transfer_sweep():
+    secret=os.environ.get('PAYSplit_TRANSFER_SWEEP_SECRET','').strip()
+    if len(secret)<24: return err('Transfer sweep is not configured.',503)
+    if not hmac.compare_digest(request.headers.get('Authorization',''),f'Bearer {secret}'): return err('Unauthorized.',401)
+    db=get_db()
+    try:
+        ids=[r[0] for r in db.execute("SELECT id FROM transfers WHERE status IN ('pending','retrying') ORDER BY created_at,id LIMIT 100").fetchall()]
+        output=[]
+        for tid in ids:
+            try:
+                with db: output.append(transfer_service.process(db,tid,providers.payment_provider()))
+            except providers.ProviderError as exc:
+                db.execute("UPDATE transfers SET status='retrying',failure_reason=? WHERE id=?",(str(exc)[:400],tid)); db.commit()
+                output.append({'id':tid,'status':'retrying'})
+        return jsonify({'processed':len(output),'results':output})
+    finally: db.close()
 
 @app.get('/api/notifications')
 @api_route()
