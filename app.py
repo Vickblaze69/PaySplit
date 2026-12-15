@@ -25,7 +25,7 @@ try:
     load_dotenv(BASE_DIR / '.env')
 except ImportError:
     pass
-DATA_DIR=BASE_DIR/'data'
+DATA_DIR=Path(os.environ.get('PAYSplit_DATA_DIR') or (Path('/tmp')/'paysplit' if os.environ.get('VERCEL') else BASE_DIR/'data'))
 DB_PATH=Path(os.environ.get('PAYSplit_DB', DATA_DIR/'paysplit.db'))
 app=Flask(__name__)
 app.secret_key=os.environ.get('PAYSplit_SECRET_KEY') or secrets.token_urlsafe(48)
@@ -55,7 +55,7 @@ def supabase_request(path, payload=None, *, access_token=None, method='POST'):
         raise RuntimeError('Supabase could not be reached. Try again.')
 
 def get_db():
-    DATA_DIR.mkdir(parents=True,exist_ok=True)
+    DB_PATH.parent.mkdir(parents=True,exist_ok=True)
     db=sqlite3.connect(DB_PATH,timeout=15); db.row_factory=sqlite3.Row
     db.execute('PRAGMA foreign_keys=ON'); db.execute('PRAGMA busy_timeout=15000')
     from flask import has_app_context
