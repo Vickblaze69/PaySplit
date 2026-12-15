@@ -47,7 +47,7 @@ function showApp(){
 function setView(view){
   $$('.view').forEach(x=>x.classList.add('hidden'));
   $(`#${view}View`).classList.remove('hidden');
-  $$('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.view===view));
+  $$('.nav-item').forEach(x=>{const active=x.dataset.view===view;x.classList.toggle('active',active);if(x.matches('button[data-view]')){if(active)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current')}});
   if(view==='history')renderHistory();
 }
 
@@ -361,7 +361,9 @@ $('#historyFilter').onchange=renderHistory;
 
 $$('[data-view]').forEach(x=>x.onclick=()=>setView(x.dataset.view));
 
-$('#todayLabel').textContent=new Intl.DateTimeFormat('en',{month:'short',day:'numeric',year:'numeric'}).format(new Date());
+const dashboardDate=new Intl.DateTimeFormat('en-NG',{weekday:'long',month:'long',day:'numeric',year:'numeric'}).format(new Date());
+$('#todayLabel').textContent=dashboardDate;
+$('#heroDateLabel').textContent=dashboardDate;
 
 const requestedAuth=document.body.dataset.authIntent;
 if(requestedAuth){
@@ -562,7 +564,7 @@ setView=function(view){
   if(view==='wallets'){
     $$('.view').forEach(x=>x.classList.add('hidden'));
     $('#walletsView').classList.remove('hidden');
-    $$('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.view===view));
+    $$('.nav-item').forEach(x=>{const active=x.dataset.view===view;x.classList.toggle('active',active);if(x.matches('button[data-view]')){if(active)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current')}});
     loadWallets();
     loadCollectionAccount();
     return;
@@ -570,7 +572,7 @@ setView=function(view){
   if(view==='rules'){
     $$('.view').forEach(x=>x.classList.add('hidden'));
     $('#rulesView').classList.remove('hidden');
-    $$('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.view===view));
+    $$('.nav-item').forEach(x=>{const active=x.dataset.view===view;x.classList.toggle('active',active);if(x.matches('button[data-view]')){if(active)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current')}});
     renderSplitRules();
     return;
   }
@@ -583,6 +585,8 @@ $('#createWalletBtn').onclick=()=>{
   $('#walletTarget').value='';
   $('#walletDialog').showModal();
 };
+
+$('#heroCreateWalletBtn').onclick=()=>$('#createWalletBtn').click();
 
 $('#closeWalletDialog').onclick=()=>$('#walletDialog').close();
 
@@ -660,7 +664,7 @@ async function loadWalletSummary(){
 }
 
 $$('[data-destination-tab]').forEach(button=>button.addEventListener('click',()=>{
-  $$('[data-destination-tab]').forEach(b=>b.classList.toggle('active',b===button));
+  $$('[data-destination-tab]').forEach(b=>{const selected=b===button;b.classList.toggle('active',selected);b.setAttribute('aria-selected',String(selected))});
   $('#walletTab').classList.toggle('hidden',button.dataset.destinationTab!=='wallets');
   $('#beneficiaryTab').classList.toggle('hidden',button.dataset.destinationTab!=='beneficiaries');
   if(button.dataset.destinationTab==='beneficiaries')renderBeneficiaries();

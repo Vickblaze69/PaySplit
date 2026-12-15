@@ -7,7 +7,7 @@
   <meta name="description" content="A calm, clear salary routing dashboard for savings and transfers.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/dashboard.css?v=20261214-split">
 </head>
 <body data-auth-intent="{{ auth_intent|default('') }}">
@@ -44,7 +44,7 @@
       <div class="rail-label">Workspace</div>
 
       <nav class="workspace-nav" aria-label="Workspace">
-        <button class="nav-item active" data-view="overview"><span>◒</span> Dashboard</button>
+        <button class="nav-item active" data-view="overview" aria-current="page"><span>◒</span> Dashboard</button>
         <button class="nav-item" data-view="history"><span>↺</span> Transactions <em id="historyCount">0</em></button>
         <button class="nav-item" data-view="wallets"><span>▣</span> Destination</button>
         <button class="nav-item" data-view="rules"><span>⌘</span> Split Rules</button>
@@ -98,8 +98,9 @@
             <div class="hero-copy">
               <span class="eyebrow mint">YOUR PAY-SPLIT WORKSPACE</span>
               <h2>Good afternoon, <span id="welcomeName">Paul</span>!</h2>
+              <p class="hero-date" id="heroDateLabel"></p>
               <p>Here’s how your salary is being organised. Review your plan before the next pay day.</p>
-              <div class="hero-actions"><button class="primary-btn" id="previewBtn">Preview next cycle <span>→</span></button><button class="text-btn" id="editPlanBtn">Edit salary plan</button></div>
+              <div class="hero-actions"><button class="primary-btn" id="previewBtn">Run Now <span>→</span></button><button class="text-btn" id="heroCreateWalletBtn" type="button">＋ Create Wallet</button><button class="text-btn" id="editPlanBtn">Edit salary plan</button></div>
               <span class="hidden" id="planNameDisplay">Loading your plan…</span>
             </div>
             <div class="hero-orbit"><div class="orbit-ring ring-one"></div><div class="orbit-ring ring-two"></div><div class="orbit-core"><small>PLAN BALANCE</small><strong id="heroRemaining">₦0</strong></div></div>
@@ -181,11 +182,11 @@
         </article>
 
         <div class="destination-tabs" role="tablist" aria-label="Destinations">
-          <button class="active" type="button" data-destination-tab="wallets">Wallets</button>
-          <button type="button" data-destination-tab="beneficiaries">Beneficiaries</button>
+          <button class="active" type="button" role="tab" aria-selected="true" aria-controls="walletTab" data-destination-tab="wallets">Wallets</button>
+          <button type="button" role="tab" aria-selected="false" aria-controls="beneficiaryTab" data-destination-tab="beneficiaries">Beneficiary</button>
         </div>
 
-        <section id="walletTab">
+        <section id="walletTab" role="tabpanel" aria-labelledby="tab-wallets">
           <div class="wallet-summary-grid">
             <article class="panel wallet-summary"><span class="eyebrow">TOTAL WALLETS</span><strong id="walletCount">0</strong><small>Your saved destinations</small></article>
             <article class="panel wallet-summary"><span class="eyebrow">TOTAL BALANCE</span><strong id="walletBalance">₦0</strong><small>Preview balances only</small></article>
@@ -196,7 +197,7 @@
           </section>
         </section>
 
-        <section id="beneficiaryTab" class="panel hidden">
+        <section id="beneficiaryTab" class="panel hidden" role="tabpanel" aria-labelledby="tab-beneficiaries">
           <div class="panel-head"><div><span class="eyebrow">SALARY PLAN CONTACTS</span><h3>All beneficiaries</h3></div><button type="button" class="primary-btn" id="beneficiaryPlanBtn">＋ Edit beneficiaries</button></div>
           <div id="beneficiaryList" class="beneficiary-list"></div>
         </section>
